@@ -160,8 +160,10 @@ async def test_full_flow_pkce_refresh_revoke(setup):
             r = await exchange(hc, code)
             assert r.status_code == 200, r.text
             tokens = r.json()
-            assert (await exchange(hc, code)).status_code == 400
             assert (await p.load_access_token(tokens["access_token"])).subject == "1"
+            assert (await exchange(hc, code)).status_code == 400
+            assert await p.load_access_token(tokens["access_token"]) is None
+            tokens = await login(hc, p, "1")
             assert (await refresh(hc, tokens["refresh_token"], scope="itflow.read itflow.write")).status_code == 400
             r = await refresh(hc, tokens["refresh_token"])
             assert r.status_code == 200, r.text

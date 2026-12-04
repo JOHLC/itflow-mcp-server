@@ -56,8 +56,11 @@ function mcpBridgeSign(array $claims, array $cfg): string {
     ], $claims), JSON_THROW_ON_ERROR));
     return "$header.$payload." . mcpBridgeB64(hash_hmac('sha256', "$header.$payload", $cfg['secret'], true));
 }
-function mcpBridgeEpoch(string $id, string $stamp, array $cfg): string {
-    return hash_hmac('sha256', "epoch:$id:$stamp", $cfg['secret']);
+function mcpBridgeEpoch(string $id, string $stamp, int $forceMfa, string $mfaToken, array $cfg): string {
+    // Changes to the password or MFA enrollment/policy invalidate existing grants.
+    // The MFA secret itself is never returned or logged.
+    $mfaDigest = hash_hmac('sha256', $mfaToken, $cfg['secret']);
+    return hash_hmac('sha256', "epoch:$id:$stamp:$forceMfa:$mfaDigest", $cfg['secret']);
 }
 
 header('Cache-Control: no-store, max-age=0');
@@ -126,9 +129,10 @@ if ($isIdentity) {
             mcpBridgeFail(503);
         }
         $serviceCondition = serviceAccountsReady() ? ' AND u.user_service_account = 0' : '';
-        $stmt = $mysqli->prepare("SELECT u.user_id, u.user_password
+        $stmt = $mysqli->prepare("SELECT u.user_id, u.user_password, u.user_token, COALESCE(us.user_config_force_mfa, 0) AS force_mfa
             FROM api_keys k JOIN users u ON u.user_id = k.api_key_user_id
             JOIN user_roles r ON r.role_id = u.user_role_id
+            LEFT JOIN user_settings us ON us.user_id = u.user_id
             WHERE BINARY k.api_key_secret = BINARY ? AND k.api_key_expire > NOW()
             AND u.user_id = ? AND u.user_type = 1 AND u.user_status = 1
             AND u.user_archived_at IS NULL AND r.role_type = 1
@@ -141,7 +145,7 @@ if ($isIdentity) {
             mcpBridgeFail(403);
         }
         $row = $result->fetch_assoc();
-        $epoch = mcpBridgeEpoch($id, userSessionStamp($row['user_password']), $cfg);
+        $epoch = mcpBridgeEpoch($id, userSessionStamp($row['user_password']), (int) $row['force_mfa'], (string) ($row['user_token'] ?? ''), $cfg);
         $stmt->close();
         header('Content-Type: application/json');
         echo json_encode(['subject' => $id, 'epoch' => $epoch], JSON_THROW_ON_ERROR);
@@ -185,7 +189,7 @@ if (empty($_SESSION['logged']) || empty($session_user_id)
     mcpBridgeFail(403);
 }
 $subject = (string) $session_user_id;
-$epoch = mcpBridgeEpoch($subject, $_SESSION['user_session_stamp'], $cfg);
+$epoch = mcpBridgeEpoch($subject, $_SESSION['user_session_stamp'], (int) $session_user_config_force_mfa, (string) $session_token, $cfg);
 
 if ($method === 'POST') {
     // ITFlow's session-bound CSRF token, never an authorization GET.

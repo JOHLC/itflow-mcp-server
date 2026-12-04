@@ -476,7 +476,16 @@ class NativeProvider:
             return None
         with self.store.transaction() as s:
             c = s["codes"].get(_hash(authorization_code))
-            if not c or c["client_id"] != client.client_id:
+            if not c:
+                # RFC 6749: deny code reuse and revoke tokens previously issued from it.
+                digest = _hash(authorization_code)
+                for gid, grant in list(s["grants"].items()):
+                    if grant["client_id"] == client.client_id and grant.get("code_hash") == digest:
+                        del s["grants"][gid]
+                        logger.warning("native authorization-code replay agent=%s grant=revoked", grant["subject"])
+                        break
+                return None
+            if c["client_id"] != client.client_id:
                 return None
             return AuthorizationCode(code=authorization_code, scopes=c["scopes"], expires_at=c["expires"],
                                      client_id=c["client_id"], code_challenge=c["challenge"],
@@ -496,16 +505,27 @@ class NativeProvider:
         digest = _hash(authorization_code.code)
         with self.store.transaction() as s:
             c = s["codes"].get(digest)
-        if not c or c["client_id"] != client.client_id or not await self._check_agent(c["subject"], c["epoch"]):
+        if not c:
+            await self.load_authorization_code(client, authorization_code.code)
             raise TokenError("invalid_grant", "Authorization no longer valid.")
+        if c["client_id"] != client.client_id or not await self._check_agent(c["subject"], c["epoch"]):
+            raise TokenError("invalid_grant", "Authorization no longer valid.")
+        tokens = None
         with self.store.transaction() as s:
-            current = s["codes"].pop(digest, None)
-            if current != c or len(s["grants"]) >= MAX_GRANTS:
-                raise TokenError("invalid_grant", "Authorization no longer valid.")
-            g = {"subject": c["subject"], "epoch": c["epoch"], "client_id": c["client_id"],
-                 "scopes": c["scopes"], "expires": _now() + GRANT_TTL, "used": []}
-            tokens = self._issue(g)
-            s["grants"][_new()] = g
+            current = s["codes"].get(digest)
+            if current == c and len(s["grants"]) < MAX_GRANTS:
+                del s["codes"][digest]
+                g = {"subject": c["subject"], "epoch": c["epoch"], "client_id": c["client_id"],
+                     "scopes": c["scopes"], "expires": _now() + GRANT_TTL, "used": [], "code_hash": digest}
+                tokens = self._issue(g)
+                s["grants"][_new()] = g
+            elif not current:
+                for family, candidate in list(s["grants"].items()):
+                    if candidate["client_id"] == client.client_id and candidate.get("code_hash") == digest:
+                        del s["grants"][family]
+                        break
+        if tokens is None:
+            raise TokenError("invalid_grant", "Authorization no longer valid.")
         logger.info("native consent agent=%s outcome=granted", c["subject"])
         return tokens
 
