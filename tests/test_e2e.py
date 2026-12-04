@@ -185,6 +185,12 @@ READ_ONLY_TOOLS = {
     "tickets_read",
     "vendors_read",
     "certificates_read",
+    "quote_items_read",
+    "ticket_replies_read",
+    "asset_notes_read",
+    "projects_read",
+    "tasks_read",
+    "kb_articles_read",
 }
 
 
@@ -196,7 +202,7 @@ async def _tool_names(mock, **extra) -> set[str]:
 
 
 async def test_stdio_read_only_by_default(mock):
-    # Default: 17 read tools + 2 helpers (credentials excluded),
+    # Default: all enabled read tools plus helpers (credentials excluded).
     # no create/update/archive/resolve/delete tools at all.
     names = await _tool_names(mock)
     assert names == READ_ONLY_TOOLS
@@ -301,6 +307,77 @@ async def test_http_requires_bearer_key(mock):
                     assert not result.is_error
                     data = json.loads(result.content[0].text)
                     assert data["count"] == 2
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+
+async def test_expanded_workflow_calls(mock):
+    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write",
+               MCP_ALLOWED_TOOLS="quotes_create,quotes_update,quote_items_create,ticket_replies_create")
+    async with Client(_server_params(env)) as client:
+        names = {tool.name for tool in (await client.list_tools()).tools}
+        assert "ticket_replies_create_public" not in names
+        assert "quotes_create" in names
+        result = _tool_text(await client.call_tool("quotes_create", {
+            "client_id": 1, "items": [{"name": "Setup", "qty": 2, "price": 150, "tax_id": "default"}]}))
+        assert result["verification"]["ok"]
+        assert result["verification"]["record"]["quote_amount"] == "300.00"
+        assert "url" not in result and "quote_url_key" not in result["verification"]["record"]
+        item = _tool_text(await client.call_tool("quote_items_create", {
+            "client_id": 1, "quote_id": 99, "name": "Setup", "qty": 2, "price": 150, "tax_id": "default"}))
+        assert item["verification"]["ok"]
+        assert (await client.call_tool("quotes_update", {"client_id": 1, "quote_id": 100, "note": "Not a draft"})).is_error
+        note = _tool_text(await client.call_tool("ticket_replies_create", {
+            "client_id": 1, "ticket_id": 3, "ticket_reply": "Test note", "ticket_reply_time_worked": "00:15:00"}))
+        assert note["data"][0]["reply_type"] == "Internal"
+
+
+async def test_public_reply_is_separate_opt_in(mock):
+    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write", MCP_ALLOWED_TOOLS="ticket_replies_create_public")
+    async with Client(_server_params(env)) as client:
+        assert "ticket_replies_create" not in {tool.name for tool in (await client.list_tools()).tools}
+        reply = _tool_text(await client.call_tool("ticket_replies_create_public", {
+            "client_id": 1, "ticket_id": 3, "ticket_reply": "Test reply", "ticket_reply_time_worked": "00:15:00"}))
+        assert reply["data"][0]["reply_type"] == "Public"
+
+
+async def test_oauth_http_discovery_and_anonymous_rejection(mock):
+    port = _free_port()
+    env = _env(mock, MCP_AUTH_MODE="oauth", MCP_HTTP_PORT=str(port),
+               MCP_OAUTH_ISSUER="https://idp.example.com",
+               MCP_OAUTH_RESOURCE="https://mcp.example.com/mcp",
+               MCP_OAUTH_JWKS_URL="https://idp.example.com/jwks",
+               MCP_OAUTH_SUBJECT="operator-1")
+    proc = subprocess.Popen([sys.executable, "-m", "itflow_mcp_server", "serve-http"],
+                            env=env, cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        async with httpx2.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as hc:
+            for _ in range(100):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"OAuth server exited: {proc.stderr.read().decode()[:2000]}")
+                try:
+                    if (await hc.get("/health")).status_code == 200:
+                        break
+                except (httpx2.HTTPError, OSError):
+                    pass
+                await asyncio.sleep(0.1)
+            else:
+                raise RuntimeError("OAuth server did not start")
+            metadata = await hc.get("/.well-known/oauth-protected-resource/mcp")
+            assert metadata.status_code == 200, metadata.text
+            assert metadata.json()["resource"] == "https://mcp.example.com/mcp"
+            assert metadata.json()["authorization_servers"] == ["https://idp.example.com"]
+            assert "itflow.read" in metadata.json()["scopes_supported"]
+            for headers in ({}, {"Authorization": "Bearer invalid"}):
+                r = await hc.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+                assert r.status_code == 401, r.text
+                assert "resource_metadata" in r.headers["WWW-Authenticate"]
     finally:
         proc.terminate()
         try:

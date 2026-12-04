@@ -15,7 +15,13 @@ services:
       ITFLOW_TIMEOUT: "${ITFLOW_TIMEOUT:-30}"
       ITFLOW_MAX_RETRIES: "${ITFLOW_MAX_RETRIES:-2}"
       # --- MCP server (required for HTTP transport) ---
-      MCP_API_KEY: "${MCP_API_KEY:?set MCP_API_KEY in .env (generate: itflow-mcp-server gen-key)}"
+      MCP_AUTH_MODE: "${MCP_AUTH_MODE:-bearer}"
+      MCP_API_KEY: "${MCP_API_KEY:-}"
+      MCP_OAUTH_ISSUER: "${MCP_OAUTH_ISSUER:-}"
+      MCP_OAUTH_RESOURCE: "${MCP_OAUTH_RESOURCE:-}"
+      MCP_OAUTH_JWKS_URL: "${MCP_OAUTH_JWKS_URL:-}"
+      MCP_OAUTH_SUBJECT: "${MCP_OAUTH_SUBJECT:-}"
+      MCP_OAUTH_CLIENT_ID: "${MCP_OAUTH_CLIENT_ID:-}"
       MCP_HTTP_HOST: "0.0.0.0"
       MCP_HTTP_PORT: "8700"
       # DNS-rebinding protection: list the hostname(s) clients use, e.g.

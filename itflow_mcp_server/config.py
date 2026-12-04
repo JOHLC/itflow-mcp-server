@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
     load_dotenv = None
 
 SERVER_NAME = "itflow-mcp-server"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 
 # Environment variable names
 ENV_BASE_URL = "ITFLOW_BASE_URL"

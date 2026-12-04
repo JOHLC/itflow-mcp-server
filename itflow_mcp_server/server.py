@@ -40,10 +40,11 @@ from mcp.types import ToolAnnotations
 from .config import SERVER_NAME, SERVER_VERSION, Config, ConfigError
 from .itflow import ITFlowClient, ITFlowError
 from .specs import MODULES, FunctionSpec, ModuleSpec, all_functions
+from .workflows import BillingLines, TaxId, validate, preflight, billing_readback
 
 logger = logging.getLogger("itflow_mcp_server")
 
-TYPE_MAP: dict[str, str] = {"int": "int", "str": "str", "float": "float", "bool": "bool"}
+TYPE_MAP: dict[str, str] = {"int": "int", "str": "str", "float": "float", "bool": "bool", "tax": "TaxId", "lines": "BillingLines"}
 
 # Permission tier for each ITFlow function, by what it does to an object.
 #   read   - fetches records, changes nothing
@@ -57,6 +58,10 @@ ACTION_TIER: dict[str, str] = {
     "archive": "write",
     "unarchive": "write",
     "resolve": "write",
+    "close": "write",
+    "reopen": "write",
+    "complete": "write",
+    "create_public": "write",
     "delete": "delete",
 }
 
@@ -93,10 +98,12 @@ def _tool_name(module: str, function: str) -> str:
 
 
 def _tool_description(module: ModuleSpec, fn: FunctionSpec) -> str:
-    parts = [f"ITFlow API - {module.name}/{fn.name}. {fn.description}"]
+    parts = [f"ITFlow API - {module.name}/{fn.endpoint or fn.name}. {fn.description}"]
     parts.append(f"Module: {module.purpose}")
     if fn.notes:
         parts.append(fn.notes)
+    if fn.fields:
+        parts.append("Parameters: " + "; ".join(f"{field.name}: {field.description}" for field in fn.fields))
     return " ".join(parts)
 
 
@@ -139,7 +146,8 @@ def _filter_response(value: Any) -> Any:
         return {
             key: _filter_response(item)
             for key, item in value.items()
-            if not any(fragment in key.lower() for fragment in (
+            if key.lower() not in ("url", "ticket_url")
+            and not any(fragment in key.lower() for fragment in (
                 "password", "passwd", "secret", "token", "api_key", "private_key",
                 "url_key", "recovery_code", "totp", "otp_seed", "access_key",
             ))
@@ -157,10 +165,22 @@ def _make_impl(state: ServerState, module: ModuleSpec, fn: FunctionSpec) -> Call
         args = {k: v for k, v in kwargs.items() if v is not None}
         try:
             client = await state.get_client()
+            # Existing modules retain their original contracts; new workflows are validated.
+            if module.name in ("tickets", "ticket_replies", "quotes", "quote_items", "invoices",
+                               "invoice_items", "asset_notes", "projects", "tasks", "kb_articles"):
+                args = validate(module.name, fn.name, args)
+                await preflight(client, module.name, fn.name, args)
             if fn.name == "read":
                 payload = await client.read(module.name, args)
             else:
-                payload = await client.post(module.name, fn.name, args)
+                wire = dict(args)
+                # These IDs are used solely for parent verification, not required by the update API.
+                if module.name in ("quote_items", "invoice_items") and fn.name == "update":
+                    wire.pop("quote_id" if module.name == "quote_items" else "invoice_id", None)
+                if module.name == "ticket_replies" and fn.name == "update":
+                    wire.pop("ticket_id", None)
+                payload = await client.post(module.name, fn.endpoint or fn.name, wire)
+                payload = await billing_readback(client, module.name, fn.name, args, payload)
         except (ITFlowError, ConfigError) as exc:
             logger.warning("audit tool=%s outcome=failed", name)
             raise ToolError(str(exc)) from None
@@ -187,7 +207,7 @@ def _permission_summary(config: Config) -> str:
     return "enabled: " + ", ".join(TIER_DESCRIPTIONS[t] for t in config.tool_permissions)
 
 
-def build_server(config: Config) -> tuple[MCPServer, ServerState]:
+def build_server(config: Config, oauth=None) -> tuple[MCPServer, ServerState]:
     """Create the MCPServer with all ITFlow tools registered."""
     state = ServerState(config)
 
@@ -195,6 +215,13 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
     async def lifespan(server: MCPServer):
         yield state
         await state.aclose()
+
+    auth_options = {}
+    tool_meta = None
+    if oauth is not None:
+        from .oauth import JWTVerifier
+        auth_options = {"auth": oauth.settings(config), "token_verifier": JWTVerifier(oauth, config)}
+        tool_meta = oauth.tool_meta(config)
 
     mcp = MCPServer(
         name=SERVER_NAME,
@@ -216,6 +243,7 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
         ),
         version=SERVER_VERSION,
         lifespan=lifespan,
+        **auth_options,
     )
 
     known = {_tool_name(m.name, f.name) for m, f in all_functions()}
@@ -236,7 +264,7 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
         impl_name = f"_impl_{module.name}_{fn.name}"
         impl = _make_impl(state, module, fn)
         source = _build_handler_source(fn.fields, impl_name)
-        namespace: dict[str, Any] = {impl_name: impl}
+        namespace: dict[str, Any] = {impl_name: impl, "BillingLines": BillingLines, "TaxId": TaxId}
         exec(compile(source, f"<tool:{_tool_name(module.name, fn.name)}>", "exec"), namespace)
         handler: Callable = namespace["handler"]
         name = _tool_name(module.name, fn.name)
@@ -246,6 +274,7 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
             name=name,
             description=_tool_description(module, fn),
             annotations=_tool_annotations(module, fn),
+            meta=tool_meta,
         )
         registered.append(name)
     logger.info(
@@ -256,6 +285,8 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
 
     @mcp.tool(
         name="itflow_status",
+        meta=tool_meta,
+        annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
         description=(
             "Check ITFlow MCP server configuration and, optionally, connectivity. "
             "Use ping=true to run a live test call (clients/read with limit=1) "
@@ -292,6 +323,8 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
 
     @mcp.tool(
         name="itflow_list_modules",
+        meta=tool_meta,
+        annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False),
         description=(
             "List all ITFlow API modules and the functions (tools) available for each, "
             "with a short description. Use this to discover what the agent can do."

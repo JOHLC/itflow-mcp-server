@@ -43,10 +43,10 @@ class ITFlowClient:
         await self.aclose()
 
     @staticmethod
-    def _fields(values: dict[str, Any] | None) -> dict[str, Any]:
+    def _fields(values: dict[str, Any] | None, *, keep_empty: bool = False) -> dict[str, Any]:
         if values and _RESERVED.intersection(values):
             raise ITFlowError("Authentication fields cannot be supplied by callers.")
-        return {k: v for k, v in (values or {}).items() if v is not None and v != ""}
+        return {k: v for k, v in (values or {}).items() if v is not None and (keep_empty or v != "")}
 
     @staticmethod
     def _path(module: str, function: str) -> str:
@@ -65,7 +65,7 @@ class ITFlowClient:
         return await self._request("GET", self._path(module, "read"), query=query)
 
     async def post(self, module: str, function: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-        return await self._request("POST", self._path(module, function), json_body=self._fields(data))
+        return await self._request("POST", self._path(module, function), json_body=self._fields(data, keep_empty=True))
 
     async def _request(self, method: str, path: str, *, query=None, json_body=None) -> dict[str, Any]:
         # A write may have committed before a timeout or 5xx; never replay it.

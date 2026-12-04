@@ -87,7 +87,7 @@ def _run_stdio(config: Config) -> int:
 
 
 def _run_http(config: Config) -> int:
-    """Serve streamable HTTP with Bearer-token (MCP_API_KEY) authentication."""
+    """Serve HTTP with mutually exclusive local bearer or OAuth authentication."""
     import uvicorn
     from starlette.applications import Starlette
     from starlette.middleware import Middleware
@@ -96,10 +96,21 @@ def _run_http(config: Config) -> int:
     from starlette.routing import Mount, Route
 
     config.require_itflow()
-    config.require_mcp_key()
-    valid_keys = {k.encode() for k in config.mcp_api_keys}
+    mode = os.environ.get("MCP_AUTH_MODE", "bearer").strip().lower()
+    oauth = None
+    valid_keys = set()
+    if mode == "oauth":
+        from .oauth import OAuthConfig
+        oauth = OAuthConfig.from_env()
+        if config.mcp_api_keys:
+            raise ConfigError("Unset MCP_API_KEY in OAuth mode; no static-token fallback is permitted.")
+    elif mode == "bearer":
+        config.require_mcp_key()
+        valid_keys = {k.encode() for k in config.mcp_api_keys}
+    else:
+        raise ConfigError("MCP_AUTH_MODE must be bearer or oauth.")
 
-    mcp, _state = build_server(config)
+    mcp, _state = build_server(config, oauth=oauth)
 
     from mcp.server.transport_security import TransportSecuritySettings
 
@@ -142,12 +153,12 @@ def _run_http(config: Config) -> int:
     app = Starlette(
         routes=[Route("/health", health), Mount("/", mcp_app)],
         lifespan=lifespan,
-        middleware=[Middleware(ApiKeyAuthMiddleware)],
+        middleware=[Middleware(ApiKeyAuthMiddleware)] if mode == "bearer" else [],
     )
 
     print(
         f"{SERVER_NAME} {__version__} listening on http://{config.http_host}:{config.http_port}/mcp "
-        f"({len(valid_keys)} API key(s) configured)",
+        f"(authentication: {mode})",
         file=sys.stderr,
     )
     uvicorn.run(app, host=config.http_host, port=config.http_port, log_level="info", access_log=False)

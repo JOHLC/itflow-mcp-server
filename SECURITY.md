@@ -16,3 +16,7 @@ GET requests may be retried; POST requests are never retried. If a write's outco
 - Confirm ingress rate limiting and TLS, backup and rollback procedures.
 
 No production customer writes are performed by the regression suite. Do not treat passing mock tests as production validation.
+
+## Expanded workflows
+
+Public ticket replies are a separately allowlisted tool; it emails contacts and CCs. Tool allowlisting and metadata do not enforce a human approval workflow by themselves. Enable public replies only with a verified client approval mechanism. Closing tickets is final. Invoice line operations may adjust stock even on drafts. Billing writes verify the parent client and Draft status, and return authoritative totals when readback succeeds. These checks are not atomic: prevent concurrent writes and validate upstream permissions. Knowledge base writes cannot publish or modify published/client-visible articles. Guest links in billing and ticket responses are removed. OAuth resource-server mode verifies RS256 signatures, issuer, resource audience, expiration, subject and scope; no static-key fallback. See AUTHENTICATION.md for identity-provider requirements.
