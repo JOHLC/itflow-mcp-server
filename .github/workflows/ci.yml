@@ -28,6 +28,14 @@ jobs:
         run: |
           site="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
           uvx --from pip-audit==2.10.1 pip-audit --path "$site" --strict
+  php:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Lint native ITFlow bridge
+        run: php -l itflow-bridge/mcp_oauth.php
   powershell:
     runs-on: ubuntu-latest
     steps:
@@ -80,6 +88,33 @@ jobs:
             --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | tee /tmp/tools.json
           grep -q 'tickets_read' /tmp/tools.json
           ! grep -q 'tickets_create' /tmp/tools.json
+      - name: Native OAuth container smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose down
+          native_dir="$(mktemp -d)"
+          mkdir "$native_dir/state"
+          python - "$native_dir" <<'PY'
+          import pathlib, secrets, sys, base64
+          p = pathlib.Path(sys.argv[1])
+          (p / "bridge").write_text(secrets.token_urlsafe(32))
+          (p / "state-key").write_text(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+          PY
+          sudo chown -R 10001:10001 "$native_dir"
+          sudo chmod 700 "$native_dir" "$native_dir/state"
+          sudo chmod 400 "$native_dir/bridge" "$native_dir/state-key"
+          export MCP_NATIVE_ISSUER=https://mcp.example.com
+          export MCP_NATIVE_CLIENT_ID=ci-native-client
+          export MCP_NATIVE_REDIRECT_URI=https://chatgpt.com/connector/oauth/test-client
+          export MCP_NATIVE_STATE_HOST_DIR="$native_dir/state"
+          export MCP_NATIVE_BRIDGE_SECRET_HOST_FILE="$native_dir/bridge"
+          export MCP_NATIVE_STATE_KEY_HOST_FILE="$native_dir/state-key"
+          trap 'docker compose -f docker-compose.yml -f docker-compose.native.yml down --remove-orphans; sudo rm -rf "$native_dir"' EXIT
+          docker compose -f docker-compose.yml -f docker-compose.native.yml up -d --wait --wait-timeout 90
+          curl -fsS -H "Host: mcp.example.com" http://127.0.0.1:18700/.well-known/oauth-authorization-server | python -c 'import json,sys; d=json.load(sys.stdin); assert d["issuer"]=="https://mcp.example.com"; assert d["token_endpoint_auth_methods_supported"]==["none"]'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: mcp.example.com" -X POST http://127.0.0.1:18700/mcp)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: evil.example" http://127.0.0.1:18700/.well-known/oauth-authorization-server)" = 421
       - name: Audit built image (all severities)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

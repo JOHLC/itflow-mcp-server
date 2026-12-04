@@ -75,17 +75,30 @@ TIER_DESCRIPTIONS: dict[str, str] = {
 class ServerState:
     """Holds the lazily-created ITFlow client for the process."""
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, native=None):
         self.config = config
+        self.native = native
         self._client: ITFlowClient | None = None
         self._lock = asyncio.Lock()
 
     async def get_client(self) -> ITFlowClient:
+        if self.native is not None:
+            raise ITFlowError("Process-wide API client is forbidden in native mode.")
         if self._client is None:
             async with self._lock:
                 if self._client is None:
                     self._client = ITFlowClient(self.config)
         return self._client
+
+    @asynccontextmanager
+    async def client_for(self, action="read"):
+        if self.native is None:
+            yield await self.get_client(), "local"
+        else:
+            from mcp.server.auth.middleware.auth_context import get_access_token
+            cfg, subject = await self.native.backend_config(get_access_token(), action)
+            async with ITFlowClient(cfg) as client:
+                yield client, subject
 
     async def aclose(self) -> None:
         if self._client is not None:
@@ -163,28 +176,29 @@ def _make_impl(state: ServerState, module: ModuleSpec, fn: FunctionSpec) -> Call
         if not _enabled(state.config, module, fn):
             raise ToolError("Tool disabled.")
         args = {k: v for k, v in kwargs.items() if v is not None}
+        actor = "unverified"
         try:
-            client = await state.get_client()
-            # Existing modules retain their original contracts; new workflows are validated.
-            if module.name in ("tickets", "ticket_replies", "quotes", "quote_items", "invoices",
-                               "invoice_items", "asset_notes", "projects", "tasks", "kb_articles"):
-                args = validate(module.name, fn.name, args)
-                await preflight(client, module.name, fn.name, args)
-            if fn.name == "read":
-                payload = await client.read(module.name, args)
-            else:
-                wire = dict(args)
-                # These IDs are used solely for parent verification, not required by the update API.
-                if module.name in ("quote_items", "invoice_items") and fn.name == "update":
-                    wire.pop("quote_id" if module.name == "quote_items" else "invoice_id", None)
-                if module.name == "ticket_replies" and fn.name == "update":
-                    wire.pop("ticket_id", None)
-                payload = await client.post(module.name, fn.endpoint or fn.name, wire)
-                payload = await billing_readback(client, module.name, fn.name, args, payload)
+            async with state.client_for(ACTION_TIER[fn.name]) as (client, actor):
+                # Existing modules retain their original contracts; new workflows are validated.
+                if module.name in ("tickets", "ticket_replies", "quotes", "quote_items", "invoices",
+                                   "invoice_items", "asset_notes", "projects", "tasks", "kb_articles"):
+                    args = validate(module.name, fn.name, args)
+                    await preflight(client, module.name, fn.name, args)
+                if fn.name == "read":
+                    payload = await client.read(module.name, args)
+                else:
+                    wire = dict(args)
+                    # These IDs are used solely for parent verification, not required by the update API.
+                    if module.name in ("quote_items", "invoice_items") and fn.name == "update":
+                        wire.pop("quote_id" if module.name == "quote_items" else "invoice_id", None)
+                    if module.name == "ticket_replies" and fn.name == "update":
+                        wire.pop("ticket_id", None)
+                    payload = await client.post(module.name, fn.endpoint or fn.name, wire)
+                    payload = await billing_readback(client, module.name, fn.name, args, payload)
         except (ITFlowError, ConfigError) as exc:
-            logger.warning("audit tool=%s outcome=failed", name)
+            logger.warning("audit tool=%s agent=%s outcome=failed", name, actor)
             raise ToolError(str(exc)) from None
-        logger.info("audit tool=%s outcome=success", name)
+        logger.info("audit tool=%s agent=%s outcome=success", name, actor)
         return _filter_response(payload)
 
     return impl
@@ -207,9 +221,11 @@ def _permission_summary(config: Config) -> str:
     return "enabled: " + ", ".join(TIER_DESCRIPTIONS[t] for t in config.tool_permissions)
 
 
-def build_server(config: Config, oauth=None) -> tuple[MCPServer, ServerState]:
+def build_server(config: Config, oauth=None, native=None) -> tuple[MCPServer, ServerState]:
     """Create the MCPServer with all ITFlow tools registered."""
-    state = ServerState(config)
+    if oauth is not None and native is not None:
+        raise ConfigError("Authentication modes are mutually exclusive.")
+    state = ServerState(config, native=native)
 
     @asynccontextmanager
     async def lifespan(server: MCPServer):
@@ -218,7 +234,10 @@ def build_server(config: Config, oauth=None) -> tuple[MCPServer, ServerState]:
 
     auth_options = {}
     tool_meta = None
-    if oauth is not None:
+    if native is not None:
+        auth_options = {"auth": native.settings(), "auth_server_provider": native}
+        tool_meta = native.tool_meta()
+    elif oauth is not None:
         from .oauth import JWTVerifier
         auth_options = {"auth": oauth.settings(config), "token_verifier": JWTVerifier(oauth, config)}
         tool_meta = oauth.tool_meta(config)
@@ -274,7 +293,7 @@ def build_server(config: Config, oauth=None) -> tuple[MCPServer, ServerState]:
             name=name,
             description=_tool_description(module, fn),
             annotations=_tool_annotations(module, fn),
-            meta=tool_meta,
+            meta=native.tool_meta(write=tier != "read") if native is not None else tool_meta,
         )
         registered.append(name)
     logger.info(
@@ -296,18 +315,18 @@ def build_server(config: Config, oauth=None) -> tuple[MCPServer, ServerState]:
     async def itflow_status(ping: bool = False) -> dict[str, Any]:
         cfg = state.config
         info: dict[str, Any] = {
-            "itflow_api_key_configured": bool(cfg.itflow_api_key),
+            "itflow_api_key_configured": bool(cfg.itflow_api_key) or state.native is not None,
             "tool_permissions": list(cfg.tool_permissions),
             "verify_ssl": cfg.verify_ssl,
             "timeout_seconds": cfg.timeout_seconds,
-            "ready": bool(cfg.itflow_base_url and cfg.itflow_api_key),
+            "ready": bool(cfg.itflow_base_url and (cfg.itflow_api_key or state.native is not None)),
         }
         if ping and not any(m.name == "clients" and f.name == "read" and _enabled(cfg, m, f) for m, f in all_functions()):
             info["ping"] = {"ok": False, "error": "clients_read is disabled."}
         elif ping:
             try:
-                client = await state.get_client()
-                payload = await client.read("clients", {"limit": 1})
+                async with state.client_for("read") as (client, _actor):
+                    payload = await client.read("clients", {"limit": 1})
                 info["ping"] = {
                     "ok": True,
                     "count": payload.get("count"),

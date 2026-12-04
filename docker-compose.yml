@@ -10,7 +10,7 @@ services:
     environment:
       # --- ITFlow instance (required) ---
       ITFLOW_BASE_URL: "${ITFLOW_BASE_URL:?set ITFLOW_BASE_URL in .env}"
-      ITFLOW_API_KEY: "${ITFLOW_API_KEY:?set ITFLOW_API_KEY in .env}"
+      ITFLOW_API_KEY: "${ITFLOW_API_KEY:-}"
       ITFLOW_VERIFY_SSL: "${ITFLOW_VERIFY_SSL:-true}"
       ITFLOW_TIMEOUT: "${ITFLOW_TIMEOUT:-30}"
       ITFLOW_MAX_RETRIES: "${ITFLOW_MAX_RETRIES:-2}"

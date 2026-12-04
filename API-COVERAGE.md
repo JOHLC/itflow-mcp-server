@@ -19,4 +19,4 @@ New writes require an explicit allowlist. Billing mutations use exact client and
 
 Remaining API families include accounts, asset interfaces, calendars, categories, contact notes, contracts/contract hours, events, files, folders, network IPs, racks, revenues, services, tags, task approvals, technicians, ticket CCs, transfers, trips, recurring invoices/expenses/tickets. These are outside this workflow increment.
 
-The external authorization server, provider enrollment and real ChatGPT OAuth linking are deployment-time requirements; see AUTHENTICATION.md.
+Native ITFlow OAuth and per-agent authorization are implemented; see ITFLOW-AUTH.md. Actual PHP bridge installation, agent key provisioning, real ITFlow compatibility and live ChatGPT OAuth linking remain deployment-time requirements.

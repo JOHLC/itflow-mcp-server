@@ -1,0 +1,6 @@
+{
+  "issuer": "https://mcp.example.com",
+  "itflow_origin": "https://itflow.example.com",
+  "client_id": "itflow-mcp-chatgpt",
+  "secret": "REPLACE_WITH_THE_SAME_43_CHARACTER_BRIDGE_SECRET"
+}

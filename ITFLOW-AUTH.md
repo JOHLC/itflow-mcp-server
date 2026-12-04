@@ -1,42 +1,75 @@
-# Native ITFlow authentication: selected architecture
+# Native ITFlow OAuth
 
-Decision date: 2026-12-04. Status: accepted deployment requirement; not implemented or provisioned.
+Decision date: 2026-12-04. Native ITFlow authentication is implemented in this repository. Deployment and compatibility with the installed ITFlow release and ChatGPT account remain unverified.
 
-## Source findings
+## Architecture and scope
 
-Reviewed ITFlow master at [c85b4345](https://github.com/itflow-org/itflow/tree/c85b4345cca7aa938c55ee25c35e41faa781c7ce), not the installed release.
+The MCP SDK 2.3.0 supplies OAuth authorization and token protocol handlers. The native provider adds consent transaction binding, resource binding, persistent grants, token rotation and per-agent credentials. The small PHP extension runs on ITFlow's origin and reuses its existing agent login and session guards. It does not accept passwords, MFA codes or ITFlow cookies at the MCP origin. No Entra registrations are needed.
 
-- The native agent sign-in flow in login.php supports the application's existing password, MFA, passkey and configured sign-in mechanisms. includes/check_login.php and includes/load_user_session.php enforce active agent/session requirements, password-change invalidation, and MFA setup restrictions.
-- The current API authenticates X-API-Key in api/v1/validate_api_key.php. api/v1/enforce_api_rbac.php loads the key's associated active agent and applies their module permissions and client allow/deny lists on every request. API keys are created/managed administratively and can be expired or revoked.
-- No native OAuth authorization-server discovery, authorization-code exchange or token-issuing endpoint for third-party MCP clients was found in the reviewed ITFlow source. ITFlow's inbound identity-provider configuration and mail OAuth integrations are not an outbound OAuth authorization server.
-- The existing MCP OAuth implementation is single-operator with one backend ITFlow API key. It must not be repurposed for multiple users merely by removing the subject check.
+The implementation was mapped to ITFlow master at [c85b4345](https://github.com/itflow-org/itflow/tree/c85b4345cca7aa938c55ee25c35e41faa781c7ce). Verify the installed version before placing the bridge. The extension relies on that version's agent login return path, session stamp, CSRF token, force-MFA settings, user role schema and user-bound X-API-Key authentication. It performs a narrow read-only prepared query within ITFlow to verify key ownership and account state; the MCP service never accesses ITFlow's database. The regular API remains authoritative for roles, client scope and audit attribution. No ITFlow core file is replaced.
 
-## Required flow
+Only active ITFlow agents with a provisioned, dedicated API key are eligible. Portal accounts and service accounts cannot connect. Each tool call uses a fresh client initialized from the authenticated agent's verified credential; there is no shared-key fallback. Global MCP tool allowlists still apply. OAuth write grants must be explicitly consented to and cannot override ITFlow permissions. A read grant cannot execute write tools, even if those tools are advertised.
 
-1. ChatGPT discovers the MCP protected-resource metadata and starts OAuth authorization code + S256 PKCE at the registered authorization server.
-2. An ITFlow-side authorization/session bridge uses the existing native agent login and session guards. Users authenticate on the ITFlow origin; the MCP service never receives their password, MFA code, passkey or session cookie.
-3. The bridge confirms the active agent, then displays explicit consent (which app, allowed scopes and requested resource). The grant is bound to the stable ITFlow user ID and this particular installation, not an email address. Only active staff/agent accounts are in scope initially. Customer portal contacts cannot use the current agent-only API.
-4. An OAuth authorization server using a maintained library issues short-lived, resource-bound access tokens, one-time PKCE-protected authorization codes, and optionally revocable/rotating refresh tokens. A bridge outside ITFlow must receive a short-lived, single-use, authenticated assertion bound to the original transaction, not an ITFlow browser cookie.
-5. For every tool request, MCP validates the OAuth client, issuer, audience, expiry, grant, scope and active identity. It selects only the matching agent's backend credential from protected server-side storage. If no credential matches, deny; never fall back to a shared key. Use native per-agent API keys initially, provisioned by an ITFlow administrator. Key expiry, revocation, deactivation and RBAC changes remain enforced by ITFlow. Validate that the installed release supports this binding before implementation.
-6. The upstream API acts as the actual agent. The effective permissions are the intersection of ITFlow RBAC, the OAuth grant, and MCP tool policy. Audit records retain the real agent identity. Read-only first; no credential decryption, portal users, destructive operations or customer-facing sends by default.
+## OAuth lifecycle
 
-## Implementation requirements
+- One explicitly registered OAuth client and exact HTTPS redirect URI; dynamic registration disabled. Public clients use PKCE; optional confidential client uses client_secret_post.
+- Authorization code + S256 PKCE; state required, exact redirect and canonical resource binding, 10-minute pending transaction and 90-second single-use authorization code.
+- The ITFlow consent page binds the transaction to the native authenticated agent and a session CSRF token. Signed backchannel assertions expire in 45 seconds. A separate one-time proof and the original Secure/HttpOnly browser cookie are required to complete authorization. Denial returns access_denied.
+- Opaque 256-bit access tokens expire in 10 minutes. Refresh tokens rotate with the access token; the grant expires seven days after authorization, not seven days after each refresh. Reuse of a consumed authorization code or refresh token revokes the family.
+- The /revoke endpoint invalidates the token family, including its current access and refresh token. An administrator can remove a mapped key, revoking the agent's grants. Key expiry, invalid ownership, disabled/archived users, password changes and MFA enrollment/policy changes invalidate a grant on its next identity check. A failed identity check, including a temporary upstream outage, fails closed and may require a new connection. Role and client-access changes are enforced by ITFlow's regular API checks. ITFlow browser logout does not automatically revoke a separately consented OAuth grant.
+- State is encrypted with Fernet, stored in an owner-only directory, and updated atomically with a local filesystem lock. OAuth tokens and authorization codes are stored only as hashes; API keys are encrypted. No SQLite, additional database or new Python package is required. Native mode is Linux-only and intended for a single-host deployment. Do not share its state across replicas or use a network filesystem.
 
-- Inspect the exact deployed ITFlow release and identify a supported installation/upgrade-safe location for the same-origin native session bridge. Upstream contribution is preferable to brittle core changes; no login-form scraping, password proxying, direct session-cookie forwarding or MCP-side database access.
-- Prefer a maintained OAuth authorization server library with discovery, exact registered callback matching, S256 PKCE, state/CSRF protection, resource indicators, secure token exchange, consent, refresh rotation and revocation. No password grant or implicit flow. Static registered client initially if supported by the actual ChatGPT account.
-- Refactor MCP to resolve backend credentials from verified per-request identity, not the current process-wide API client. Encrypt stored per-agent credentials, use key rotation and fail-closed revocation. Enforce token scopes at execution, including preflight and billing readback; prohibit credential crossover between concurrent requests.
-- Do not issue API keys automatically by inserting database rows or invoking an administrative login endpoint. Confirm the documented administrative process for per-agent keys, and enforce expiry/revocation. No credential vault decryption passwords.
-- Enforce account/grant revocation on subsequent token use and refresh. Define how password reset, role/client-scope change, disabled user, API key revocation and disconnect affect access. ITFlow API RBAC remains authoritative. Never log credentials or OAuth tokens.
-- Establish storage requirements for the OAuth provider; if SQLite is considered, reassess the known SQLite findings in OS-VULNERABILITY-REVIEW.md before selecting it.
-- Test against a disposable ITFlow instance using at least two agents with disjoint client access, an inactive agent, and a read-only agent. Test cross-user and cross-client access, concurrent requests, token replay, callback/PKCE validation, scope enforcement, revocation, and audit attribution. Validate actual ChatGPT OAuth linking and account/workspace eligibility.
-- Keep remote production disabled until the above and the image-risk review are satisfied. Existing bearer and generic/Entra OAuth modes remain available for separate single-operator installations; neither is the JCITS multi-user solution.
+## Deployment procedure (not executed)
+
+1. Confirm ITFlow version and the user-bound API schema, including its X-API-Key support. Test with a disposable instance before any production changes.
+2. Select an HTTPS MCP origin and reserve the exact callback URI shown by the actual MCP client. Example origin: https://itflow-mcp.joelcommon.com; resource: the origin plus /mcp. Do not assume a callback URI or ChatGPT plan capability. Configure an explicitly registered public OAuth client (token endpoint authentication none). If the client requires a secret, use client_secret_post and separately mount a protected secret file.
+3. Create a private host state directory owned by UID/GID 10001, mode 0700. Generate two independent random values locally: a 43-character unpadded base64url bridge secret from 32 random bytes, and a Fernet key (32 random bytes encoded as padded base64url). Store them in separate files readable by container UID 10001 only (0400). Keep them outside Git. The bridge secret is also needed in the ITFlow-side config. Do not print or paste secrets into a chat.
+4. Copy itflow-bridge/mcp_oauth.php into the ITFlow installation as agent/mcp_oauth.php. Use an additive file or a controlled bind mount; do not overwrite any existing file. Copy itflow-bridge/bridge.example.json to /etc/itflow-mcp/bridge.json outside the ITFlow webroot. Set the actual ITFlow origin, MCP issuer, OAuth client ID and identical bridge secret. The config should be root-owned, group-readable by the PHP worker, mode 0640, and not writable by PHP. If necessary set ITFLOW_MCP_BRIDGE_CONFIG to the protected file path. PHP needs cURL, mysqli, normal native session access and outbound HTTPS to the MCP origin. Preserve the Host, Authorization and X-API-Key headers. Native ITFlow login-key restrictions, MFA and session policy must remain intact. If the native login return path changes, adapt the bridge and retest rather than bypassing the login guard.
+5. Configure the MCP host's private .env:
+
+```dotenv
+ITFLOW_BASE_URL=https://itflow.joelcommon.com
+MCP_NATIVE_ISSUER=https://itflow-mcp.joelcommon.com
+MCP_NATIVE_CLIENT_ID=itflow-mcp-chatgpt
+MCP_NATIVE_REDIRECT_URI=REPLACE_WITH_EXACT_CLIENT_CALLBACK
+MCP_NATIVE_STATE_HOST_DIR=/var/lib/itflow-mcp/state
+MCP_NATIVE_BRIDGE_SECRET_HOST_FILE=/etc/itflow-mcp-secrets/bridge
+MCP_NATIVE_STATE_KEY_HOST_FILE=/etc/itflow-mcp-secrets/state-key
+MCP_TOOL_PERMISSIONS=read
+```
+
+Use both Compose files:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.native.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.native.yml up -d --build
+```
+
+The overlay sets native mode and clears static/shared API keys. The host port remains loopback-only. Configure trusted HTTPS ingress to the canonical origin, including /mcp, /.well-known/*, /authorize, /token, /revoke and /native/*; preserve canonical Host and use a trusted TLS chain. Apply ingress rate limits and request-size limits. Do not log authorization URLs, callback proofs, headers, request bodies or tokens. The PHP host must reach /native/complete over verified TLS. Never expose the plaintext listener.
+
+6. In ITFlow Admin > API Keys, create an expiring key acting as the actual agent, not a shared service user. Use the same agent ID when provisioning it on the MCP host:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.native.yml exec itflow-mcp itflow-mcp-server native-key set 123
+```
+
+The command prompts privately for the key, verifies ownership and active status through the bridge, stores it encrypted, and revokes any existing grants for that agent. Replace 123 with the verified agent ID. Do not provision the credential vault password. For offboarding, revoke the key in ITFlow and run the same command with native-key remove 123. Never reassign a key to a different agent; create a new key instead.
+
+7. Connect using the actual client's pre-registered OAuth settings and confirm the native ITFlow consent flow. No Entra sign-in or identity-provider setup is involved.
+
+## Acceptance and maintenance
+
+The repository tests run the OAuth protocol endpoints, PHP bridge logic against a synthetic ITFlow fixture, and concurrent MCP tool calls against mocked ITFlow. They do not establish that the installed ITFlow version works with the bridge or that the live client's OAuth setup succeeds.
+
+Before production, validate native login (including MFA/passkey or login-key policies), exact callback registration, two real test agents with disjoint client permissions, an inactive agent, role changes, key expiry/revocation, password/MFA changes, scope enforcement, refresh and explicit revocation, and audit attribution. Start with read-only. Keep writes disabled until real cross-client and workflow testing passes. Confirm ingress hardening, retention, backups and final image risk review. The PHP file may not survive upstream upgrades; track it as an extension, revalidate source compatibility and reinstall the exact reviewed version after an upgrade if needed.
+
+Back up encrypted state and its encryption key separately; restoring an older state can resurrect old grants. On recovery, invalidate restored grants before service exposure (re-provision agent keys in a new state store if needed). Rotate the bridge secret consistently at both ends and reauthorize agents. Do not enable multiple workers or replicas without reviewing state and concurrency behavior.
 
 ## References
 
-- [ITFlow API keys and permissions](https://docs.itflow.org/api/permissions)
-- [ITFlow API key administration](https://docs.itflow.org/admin/api-keys)
-- [ITFlow sign-in security](https://docs.itflow.org/admin/security)
-- [ITFlow source: API RBAC](https://github.com/itflow-org/itflow/blob/c85b4345cca7aa938c55ee25c35e41faa781c7ce/api/v1/enforce_api_rbac.php)
+- [ITFlow API keys](https://docs.itflow.org/admin/api-keys)
+- [ITFlow API permissions](https://docs.itflow.org/api/permissions)
+- [ITFlow source](https://github.com/itflow-org/itflow/tree/c85b4345cca7aa938c55ee25c35e41faa781c7ce)
 - [OpenAI OAuth requirements](https://developers.openai.com/plugins/build/auth)
 
-No Entra registrations, native OAuth bridge, per-user key store, or live authentication changes have been made.
+No production infrastructure, tenant registrations, live agent keys or customer records have been modified.

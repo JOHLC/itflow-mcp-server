@@ -1,0 +1,24 @@
+# Overlay for native OAuth only. Create the private host directory first.
+services:
+  itflow-mcp:
+    environment:
+      MCP_AUTH_MODE: native
+      MCP_API_KEY: ""
+      ITFLOW_API_KEY: ""
+      MCP_NATIVE_ISSUER: "${MCP_NATIVE_ISSUER:?set canonical HTTPS issuer}"
+      MCP_NATIVE_CLIENT_ID: "${MCP_NATIVE_CLIENT_ID:?set registered OAuth client ID}"
+      MCP_NATIVE_REDIRECT_URI: "${MCP_NATIVE_REDIRECT_URI:?set exact OAuth redirect URI}"
+      MCP_NATIVE_STATE_DIR: /var/lib/itflow-mcp
+      MCP_NATIVE_BRIDGE_SECRET_FILE: /run/secrets/native_bridge
+      MCP_NATIVE_STATE_KEY_FILE: /run/secrets/native_state_key
+      MCP_NATIVE_CLIENT_SECRET_FILE: "${MCP_NATIVE_CLIENT_SECRET_FILE:-}"
+    volumes:
+      - "${MCP_NATIVE_STATE_HOST_DIR:?create private state directory}:/var/lib/itflow-mcp"
+    secrets:
+      - native_bridge
+      - native_state_key
+secrets:
+  native_bridge:
+    file: "${MCP_NATIVE_BRIDGE_SECRET_HOST_FILE:?set bridge secret file}"
+  native_state_key:
+    file: "${MCP_NATIVE_STATE_KEY_HOST_FILE:?set encryption key file}"
