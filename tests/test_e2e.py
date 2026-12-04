@@ -94,7 +94,7 @@ def _tool_text(result) -> dict:
 
 
 async def test_stdio_tool_list_and_calls(mock):
-    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write,delete")
+    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write", MCP_ALLOWED_TOOLS="clients_read,assets_create,tickets_create,domains_read,invoices_read")
     async with Client(_server_params(env)) as client:
         tools = await client.list_tools()
         names = {t.name for t in tools.tools}
@@ -104,13 +104,11 @@ async def test_stdio_tool_list_and_calls(mock):
             "clients_read",
             "assets_create",
             "tickets_create",
-            "credentials_read",
-            "credentials_create",
             "domains_read",
             "invoices_read",
         }
         assert expected <= names, f"missing tools: {expected - names}"
-        assert len(names) == 40
+        assert len(names) == 7
 
         # status + ping (live call against mock ITFlow)
         data = _tool_text(await client.call_tool("itflow_status", {"ping": True}))
@@ -138,8 +136,7 @@ async def test_stdio_tool_list_and_calls(mock):
         assert data["success"] == "True"
         assert data["data"][0]["insert_id"] == 99
 
-        # credentials read (requires decrypt password from env)
-        _tool_text(await client.call_tool("credentials_read", {}))
+        assert "credentials_read" not in names
 
         # module discovery
         data = _tool_text(await client.call_tool("itflow_list_modules", {}))
@@ -147,7 +144,7 @@ async def test_stdio_tool_list_and_calls(mock):
 
 
 async def test_stdio_missing_required_arg_rejected(mock):
-    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write")
+    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write", MCP_ALLOWED_TOOLS="tickets_create")
     async with Client(_server_params(env)) as client:
         # tickets_create requires ticket_subject
         result = await client.call_tool("tickets_create", {"client_id": 1})
@@ -174,7 +171,6 @@ READ_ONLY_TOOLS = {
     "assets_read",
     "clients_read",
     "contacts_read",
-    "credentials_read",
     "documents_read",
     "domains_read",
     "expenses_read",
@@ -209,33 +205,20 @@ async def test_stdio_read_only_by_default(mock):
 
 
 async def test_stdio_read_write_permissions(mock):
-    names = await _tool_names(mock, MCP_TOOL_PERMISSIONS="read,write")
-    # write-tier tools are exposed ...
-    assert {"tickets_create", "clients_update", "contacts_archive", "tickets_resolve"} <= names
-    # ...but delete-tier tools are still hidden
-    assert "assets_delete" not in names
-    assert "contacts_delete" not in names
-    assert len(names) == len(READ_ONLY_TOOLS) + 18  # 18 write-tier tools
-
-
-async def test_stdio_delete_permission_exposes_delete_tools(mock):
-    names = await _tool_names(mock, MCP_TOOL_PERMISSIONS="read,write,delete")
-    assert "assets_delete" in names
-    assert "contacts_delete" in names
-    assert len(names) == 40  # all tools
+    names = await _tool_names(mock, MCP_TOOL_PERMISSIONS="read,write",
+                              MCP_ALLOWED_TOOLS="clients_read,tickets_create")
+    assert names == {"itflow_status", "itflow_list_modules", "clients_read", "tickets_create"}
 
 
 async def test_stdio_status_reports_permissions(mock):
-    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write")
+    env = _env(mock, MCP_TOOL_PERMISSIONS="read,write",
+               MCP_ALLOWED_TOOLS="clients_read,tickets_create")
     async with Client(_server_params(env)) as client:
         data = _tool_text(await client.call_tool("itflow_status", {}))
         assert data["tool_permissions"] == ["read", "write"]
-        # list_modules only reports tools that are actually enabled
         data = _tool_text(await client.call_tool("itflow_list_modules", {}))
-        assert data["tool_permissions"] == ["read", "write"]
         listed = {t["tool"] for m in data["modules"] for t in m["tools"]}
-        assert "assets_delete" not in listed
-        assert "tickets_create" in listed
+        assert listed == {"clients_read", "tickets_create"}
 
 
 async def test_stdio_invalid_permission_level_refuses_to_start(mock):
@@ -258,7 +241,7 @@ async def test_http_requires_bearer_key(mock):
     port = _free_port()
     env = _env(
         mock,
-        MCP_API_KEY="mcp-secret-key-123",
+        MCP_API_KEY="mcp-test-secret-key-at-least-32-characters",
         MCP_HTTP_PORT=str(port),
         MCP_HTTP_HOST="127.0.0.1",
         MCP_TOOL_PERMISSIONS="read",
@@ -299,7 +282,7 @@ async def test_http_requires_bearer_key(mock):
 
         # full MCP session with the right key
         http_client = httpx2.AsyncClient(
-            headers={"Authorization": "Bearer mcp-secret-key-123"},
+            headers={"Authorization": "Bearer mcp-test-secret-key-at-least-32-characters"},
             timeout=httpx2.Timeout(10, read=30),
             follow_redirects=True,
         )

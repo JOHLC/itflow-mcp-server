@@ -7,6 +7,8 @@ All settings come from environment variables (optionally loaded from a
 from __future__ import annotations
 
 import os
+import math
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -70,7 +72,11 @@ def _env_bool(name: str, default: bool) -> bool:
     value = _env_str(name)
     if value is None:
         return default
-    return value.lower() in ("1", "true", "yes", "on")
+    if value.lower() in ("1", "true", "yes", "on"):
+        return True
+    if value.lower() in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be a boolean.")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -98,9 +104,9 @@ class Config:
     """Runtime configuration for the server."""
 
     itflow_base_url: str
-    itflow_api_key: str
-    itflow_api_key_password: str = ""
-    mcp_api_key: str = ""
+    itflow_api_key: str = field(repr=False)
+    itflow_api_key_password: str = field(default="", repr=False)
+    mcp_api_key: str = field(default="", repr=False)
     verify_ssl: bool = True
     timeout_seconds: float = 30.0
     max_retries: int = 2
@@ -109,6 +115,21 @@ class Config:
     allowed_hosts: tuple[str, ...] = ()
     allowed_origins: tuple[str, ...] = ()
     tool_permissions: tuple[str, ...] = DEFAULT_TOOL_PERMISSIONS
+    allowed_tools: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 120:
+            raise ConfigError("ITFLOW_TIMEOUT must be greater than 0 and at most 120 seconds.")
+        if not 0 <= self.max_retries <= 5:
+            raise ConfigError("ITFLOW_MAX_RETRIES must be between 0 and 5.")
+        if not 1 <= self.http_port <= 65535:
+            raise ConfigError("MCP_HTTP_PORT must be between 1 and 65535.")
+        if set(self.tool_permissions) - set(TOOL_PERMISSION_LEVELS):
+            raise ConfigError("Unknown tool permission.")
+        if "delete" in self.tool_permissions:
+            raise ConfigError("Delete tools are disabled in this fork.")
+        if "write" in self.tool_permissions and not self.allowed_tools:
+            raise ConfigError("Write permission requires an explicit MCP_ALLOWED_TOOLS list.")
 
     def allows_action(self, action: str) -> bool:
         """Whether a tool whose action tier is ``action`` (read/write/delete) is permitted."""
@@ -131,6 +152,13 @@ class Config:
                 f"Missing required environment variable {ENV_BASE_URL} "
                 "(e.g. https://itflow.example.com)."
             )
+        parsed = urlsplit(self.itflow_base_url)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            raise ConfigError("ITFLOW_BASE_URL must be a valid HTTP(S) URL without credentials, query or fragment.")
+        if parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+            if parsed.scheme != "https" or not self.verify_ssl:
+                raise ConfigError("Remote ITFlow requires HTTPS with certificate verification.")
         if not self.itflow_api_key:
             raise ConfigError(
                 f"Missing required environment variable {ENV_API_KEY} "
@@ -139,7 +167,7 @@ class Config:
 
     def require_mcp_key(self) -> None:
         """Validate the MCP server's own API key (required for HTTP transport)."""
-        if not self.mcp_api_key:
+        if not self.mcp_api_keys or any(len(k) < 32 for k in self.mcp_api_keys):
             raise ConfigError(
                 f"Missing required environment variable {ENV_MCP_API_KEY}. "
                 "Generate one with: itflow-mcp-server gen-key"
@@ -200,4 +228,5 @@ def load_config() -> Config:
         allowed_hosts=_env_list(ENV_ALLOWED_HOSTS),
         allowed_origins=_env_list(ENV_ALLOWED_ORIGINS),
         tool_permissions=_env_permissions(ENV_TOOL_PERMISSIONS),
+        allowed_tools=_env_list("MCP_ALLOWED_TOOLS"),
     )

@@ -27,12 +27,12 @@ _CLIENTS = [
 
 def _auth_ok(request: Request) -> bool:
     if request.method == "GET":
-        return request.query_params.get("api_key") == VALID_KEY
+        return request.headers.get("X-API-Key") == VALID_KEY
     return False  # POST checked after body parse
 
 
 async def _read(request: Request) -> JSONResponse:
-    if request.query_params.get("api_key") != VALID_KEY:
+    if request.headers.get("X-API-Key") != VALID_KEY:
         return JSONResponse(
             {"success": "False", "message": "Authentication failed. API key is invalid or has expired."},
             status_code=401,
@@ -54,7 +54,7 @@ async def _read(request: Request) -> JSONResponse:
 
 async def _create(request: Request) -> JSONResponse:
     body = await request.json()
-    if body.get("api_key") != VALID_KEY:
+    if request.headers.get("X-API-Key") != VALID_KEY:
         return JSONResponse(
             {"success": "False", "message": "Authentication failed. API key is invalid or has expired."},
             status_code=401,

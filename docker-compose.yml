@@ -6,12 +6,11 @@ services:
     restart: unless-stopped
     ports:
       # Published host port : container port. Change the left side to rebind.
-      - "${MCP_HTTP_PORT:-8700}:8700"
+      - "127.0.0.1:${MCP_HTTP_PORT:-8700}:8700"
     environment:
       # --- ITFlow instance (required) ---
       ITFLOW_BASE_URL: "${ITFLOW_BASE_URL:?set ITFLOW_BASE_URL in .env}"
       ITFLOW_API_KEY: "${ITFLOW_API_KEY:?set ITFLOW_API_KEY in .env}"
-      ITFLOW_API_KEY_PASSWORD: "${ITFLOW_API_KEY_PASSWORD:-}"
       ITFLOW_VERIFY_SSL: "${ITFLOW_VERIFY_SSL:-true}"
       ITFLOW_TIMEOUT: "${ITFLOW_TIMEOUT:-30}"
       ITFLOW_MAX_RETRIES: "${ITFLOW_MAX_RETRIES:-2}"
@@ -29,6 +28,7 @@ services:
       #   read   = list/fetch only   write = create/modify   delete = remove (dangerous)
       # Default (unset) is read-only. Use e.g. "read,write" to let the AI edit data.
       MCP_TOOL_PERMISSIONS: "${MCP_TOOL_PERMISSIONS:-read}"
+      MCP_ALLOWED_TOOLS: "${MCP_ALLOWED_TOOLS:-}"
       MCP_LOG_LEVEL: "${MCP_LOG_LEVEL:-INFO}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/health', timeout=4)"]
