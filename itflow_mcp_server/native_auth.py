@@ -214,6 +214,10 @@ class EncryptedState:
 
 class NativeProvider:
     def __init__(self, settings: NativeSettings, config: Config, *, identity_transport=None):
+        if config.itflow_api_key or config.itflow_api_key_password or config.mcp_api_keys:
+            raise ConfigError("Native OAuth forbids shared ITFlow credentials and static MCP keys.")
+        if config.itflow_base_url != settings.itflow_origin or not config.verify_ssl:
+            raise ConfigError("Native OAuth requires the configured ITFlow HTTPS origin.")
         self.cfg = settings
         self.config = config
         self.store = EncryptedState(settings)
@@ -260,10 +264,11 @@ class NativeProvider:
         claims = jwt.decode(token, self.cfg.bridge_secret, algorithms=["HS256"],
                             issuer=self.cfg.itflow_origin, audience=self.cfg.issuer,
                             options={"require": ["iss", "aud", "iat", "exp", "sub", "purpose", "tx", "decision", "epoch"]})
-        if (claims["purpose"] != "consent" or claims["exp"] - claims["iat"] > 60
-                or not TOKEN_RE.fullmatch(str(claims["tx"]))
-                or not SUBJECT_RE.fullmatch(str(claims["sub"]))
-                or not EPOCH_RE.fullmatch(str(claims["epoch"]))
+        if (claims["purpose"] != "consent" or type(claims["iat"]) is not int or type(claims["exp"]) is not int
+                or claims["exp"] - claims["iat"] > 60
+                or not isinstance(claims["tx"], str) or not TOKEN_RE.fullmatch(claims["tx"])
+                or not isinstance(claims["sub"], str) or not SUBJECT_RE.fullmatch(claims["sub"])
+                or not isinstance(claims["epoch"], str) or not EPOCH_RE.fullmatch(claims["epoch"])
                 or claims["decision"] not in ("allow", "deny")):
             raise ValueError("Invalid assertion.")
         return claims
@@ -429,8 +434,39 @@ class NativeProvider:
         body["revocation_endpoint_auth_methods_supported"] = [method]
         return JSONResponse(body, headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
 
+    async def resource_metadata(self, request):
+        return JSONResponse({"resource": self.cfg.resource, "authorization_servers": [self.cfg.issuer],
+                             "scopes_supported": self.allowed_scopes, "bearer_methods_supported": ["header"]},
+                            headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
+
+    async def revoke_http(self, request):
+        # The SDK's revocation model requires a client_secret field even for
+        # public clients. Reuse its client authenticator but support RFC 7009
+        # public clients and revocation of expired access-token families.
+        from mcp.server.auth.middleware.client_auth import ClientAuthenticator, AuthenticationError
+        headers = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+        try:
+            client = await ClientAuthenticator(self).authenticate_request(request)
+        except AuthenticationError:
+            return JSONResponse({"error": "invalid_client"}, status_code=401, headers=headers)
+        form = await request.form()
+        token = form.get("token", "")
+        if not isinstance(token, str) or not token:
+            return JSONResponse({"error": "invalid_request"}, status_code=400, headers=headers)
+        if TOKEN_RE.fullmatch(token):
+            digest = _hash(token)
+            with self.store.transaction() as s:
+                for gid, g in list(s["grants"].items()):
+                    if g["client_id"] == client.client_id and digest in (g["access"], g["refresh"], *g["used"]):
+                        del s["grants"][gid]
+                        logger.info("native grant revoked agent=%s", g["subject"])
+                        break
+        return Response(status_code=200, headers=headers)
+
     def routes(self):
         return [Route("/.well-known/oauth-authorization-server", self.metadata, methods=["GET"]),
+                Route("/.well-known/oauth-protected-resource/mcp", self.resource_metadata, methods=["GET"]),
+                Route("/revoke", self.revoke_http, methods=["POST"]),
                 Route("/native/start", self.start, methods=["GET"]),
                 Route("/native/complete", self.complete, methods=["POST"]),
                 Route("/native/finish", self.finish, methods=["GET"])]
@@ -530,7 +566,7 @@ class NativeProvider:
         return result
 
     async def load_access_token(self, token):
-        if not TOKEN_RE.fullmatch(token):
+        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
             return None
         digest = _hash(token)
         with self.store.transaction() as s:

@@ -73,7 +73,7 @@ try {
     $resolved = realpath($path);
     $root = realpath(__DIR__ . '/..');
     if (!$resolved || !$root || str_starts_with($resolved, $root . DIRECTORY_SEPARATOR)
-        || $resolved === $root || !is_file($resolved) || (fileperms($resolved) & 0007)) {
+        || $resolved === $root || !is_file($resolved) || (fileperms($resolved) & 0027) || is_writable($resolved)) {
         throw new RuntimeException('Invalid bridge configuration');
     }
     $raw = file_get_contents($resolved, false, null, 0, 4097);
