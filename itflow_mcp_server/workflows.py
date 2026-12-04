@@ -46,6 +46,8 @@ def validate(module, action, args):
     """Validate fields before any request. Return a new wire payload."""
     args = dict(args)
     for key, value in args.items():
+        if key == "tax_id" and value == "default":
+            continue
         if key.endswith("_id") or key in ("item_id", "category_id"):
             if type(value) is not int or value < 0:
                 _fail(f"{key} must be a nonnegative integer.")

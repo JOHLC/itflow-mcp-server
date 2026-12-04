@@ -207,7 +207,7 @@ def _permission_summary(config: Config) -> str:
     return "enabled: " + ", ".join(TIER_DESCRIPTIONS[t] for t in config.tool_permissions)
 
 
-def build_server(config: Config) -> tuple[MCPServer, ServerState]:
+def build_server(config: Config, oauth=None) -> tuple[MCPServer, ServerState]:
     """Create the MCPServer with all ITFlow tools registered."""
     state = ServerState(config)
 
@@ -215,6 +215,13 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
     async def lifespan(server: MCPServer):
         yield state
         await state.aclose()
+
+    auth_options = {}
+    tool_meta = None
+    if oauth is not None:
+        from .oauth import JWTVerifier
+        auth_options = {"auth": oauth.settings(config), "token_verifier": JWTVerifier(oauth, config)}
+        tool_meta = oauth.tool_meta(config)
 
     mcp = MCPServer(
         name=SERVER_NAME,
@@ -236,6 +243,7 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
         ),
         version=SERVER_VERSION,
         lifespan=lifespan,
+        **auth_options,
     )
 
     known = {_tool_name(m.name, f.name) for m, f in all_functions()}
@@ -266,6 +274,7 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
             name=name,
             description=_tool_description(module, fn),
             annotations=_tool_annotations(module, fn),
+            meta=tool_meta,
         )
         registered.append(name)
     logger.info(
@@ -276,6 +285,8 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
 
     @mcp.tool(
         name="itflow_status",
+        meta=tool_meta,
+        annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
         description=(
             "Check ITFlow MCP server configuration and, optionally, connectivity. "
             "Use ping=true to run a live test call (clients/read with limit=1) "
@@ -312,6 +323,8 @@ def build_server(config: Config) -> tuple[MCPServer, ServerState]:
 
     @mcp.tool(
         name="itflow_list_modules",
+        meta=tool_meta,
+        annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False),
         description=(
             "List all ITFlow API modules and the functions (tools) available for each, "
             "with a short description. Use this to discover what the agent can do."
