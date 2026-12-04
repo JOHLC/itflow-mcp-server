@@ -54,3 +54,7 @@ References:
 - https://learn.microsoft.com/en-us/entra/agent-id/secure-mcp-server-with-entra-id
 - https://learn.microsoft.com/en-us/graph/mcp-server/get-started
 - https://developers.openai.com/plugins/build/auth
+
+## Optional automated provisioning
+
+`./scripts/Initialize-EntraOAuth.ps1` provisions both registrations, service principals, operator-only assignments and a principal-specific delegated read grant. It requires PowerShell 7.2+, `Microsoft.Graph.Authentication`, an authorized administrator, the exact tenant/operator IDs, canonical MCP URL and actual ChatGPT callback. It refuses existing display names instead of taking over an existing application. Run `-WhatIf` first; the command returns a structured environment map with no secrets. If a partial failure occurs, reconcile the reported app IDs in Entra rather than blindly rerunning. The provisioning session requests delegated Graph administration permissions; these are not granted to the new ChatGPT client. The portal procedure above is an alternative if those Graph administration permissions are undesirable. No live tenant provisioning has been performed by CI.
