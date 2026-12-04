@@ -35,3 +35,7 @@ Publish via TLS reverse proxy or supported secure MCP tunnel. Do not publish por
 5. Validate ITFlow RBAC independently with a test client. Start read-only.
 
 CI tests token verification with generated signing keys. Real IdP enrollment, public HTTPS ingress, tunnel setup, and end-to-end ChatGPT account linking are deployment-time checks, not established by local tests.
+
+## Microsoft Entra ID (recommended for an existing Microsoft 365 tenant)
+
+Use two single-tenant app registrations: the ITFlow MCP resource API and a dedicated ChatGPT public OAuth client. See [ENTRA-SETUP.md](ENTRA-SETUP.md) for the registration procedure. Entra uses the resource application's client GUID as the v2 access-token audience, not the HTTPS resource URI. Entra scopes are advertised as the canonical URL plus scope name, while JWT scp uses short names. The Entra mode validates tenant ID, resource GUID, client app ID, operator object ID, delegated scopes, v2 token version and token signature/lifetime; no app-only tokens or static bearer fallback. It maps verified scopes to their fully qualified MCP names. Generic OAuth mode remains unchanged.

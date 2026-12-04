@@ -20,3 +20,9 @@ No production customer writes are performed by the regression suite. Do not trea
 ## Expanded workflows
 
 Public ticket replies are a separately allowlisted tool; it emails contacts and CCs. Tool allowlisting and metadata do not enforce a human approval workflow by themselves. Enable public replies only with a verified client approval mechanism. Closing tickets is final. Invoice line operations may adjust stock even on drafts. Billing writes verify the parent client and Draft status, and return authoritative totals when readback succeeds. These checks are not atomic: prevent concurrent writes and validate upstream permissions. Knowledge base writes cannot publish or modify published/client-visible articles. Guest links in billing and ticket responses are removed. OAuth resource-server mode verifies RS256 signatures, issuer, resource audience, expiration, subject and scope; no static-key fallback. See AUTHENTICATION.md for identity-provider requirements.
+
+## Dependency gate
+
+Use uv.lock and locked installs. CI runs pip-audit against the installed dependencies on supported Python versions, and Trivy against the container (all severity findings reported; fixable HIGH/CRITICAL findings block the build). Unfixed image findings still require risk review before production. These checks report known advisory data at execution time; they are not proof of absence of vulnerabilities. CI uses pinned action commits and a read-only repository token. Never provide real ITFlow keys to CI.
+
+Entra ID mode requires exact tenant, resource application GUID, client application GUID, delegated scopes, operator object ID and v2 token validation. See ENTRA-SETUP.md. Actual tenant registrations and user consent are outside repository tests.

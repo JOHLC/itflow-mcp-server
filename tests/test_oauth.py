@@ -87,3 +87,74 @@ async def test_authenticated_http_tool_listing(keys, monkeypatch):
             tools = r.json()["result"]["tools"]
             assert any(t["name"] == "tickets_read" and t["_meta"]["securitySchemes"][0]["scopes"] == ["itflow.read"] for t in tools)
             assert not any(t["name"] == "tickets_create" for t in tools)
+
+
+
+ENTRA_TENANT = "11111111-1111-4111-8111-111111111111"
+ENTRA_RESOURCE_APP = "22222222-2222-4222-8222-222222222222"
+ENTRA_CLIENT = "33333333-3333-4333-8333-333333333333"
+ENTRA_OPERATOR = "44444444-4444-4444-8444-444444444444"
+ENTRA = OAuthConfig(
+    issuer=f"https://login.microsoftonline.com/{ENTRA_TENANT}/v2.0",
+    resource="https://mcp.example.com/mcp",
+    jwks_url=f"https://login.microsoftonline.com/{ENTRA_TENANT}/discovery/v2.0/keys",
+    subject="", client_id=ENTRA_CLIENT, provider="entra", tenant_id=ENTRA_TENANT,
+    audience=ENTRA_RESOURCE_APP, operator_object_id=ENTRA_OPERATOR,
+)
+
+
+def entra_token(keys, **changes):
+    claims = {"iss": ENTRA.issuer, "aud": ENTRA_RESOURCE_APP, "sub": "pairwise-subject",
+              "tid": ENTRA_TENANT, "oid": ENTRA_OPERATOR, "azp": ENTRA_CLIENT,
+              "ver": "2.0", "scp": "itflow.read", "iat": int(time.time()) - 1,
+              "exp": int(time.time()) + 600}
+    claims.update(changes)
+    return jwt.encode(claims, keys, algorithm="RS256", headers={"kid": "test"})
+
+
+def entra_verifier(keys, config=BASE):
+    jwks = Mock()
+    jwks.get_signing_key_from_jwt.return_value = SimpleNamespace(key=keys.public_key())
+    return JWTVerifier(ENTRA, config, jwks_client=jwks)
+
+
+async def test_entra_resource_binding(keys):
+    result = await entra_verifier(keys).verify_token(entra_token(keys))
+    assert result.resource == ENTRA.resource
+    assert result.subject == ENTRA_OPERATOR
+    assert result.scopes == [ENTRA.resource + "/itflow.read"]
+    assert ENTRA.settings(BASE).required_scopes == result.scopes
+
+
+@pytest.mark.parametrize("claims", [
+    {"tid": "different-tenant"}, {"oid": "different-user"}, {"azp": "different-client"},
+    {"aud": ENTRA.resource}, {"aud": [ENTRA_RESOURCE_APP]}, {"ver": "1.0"},
+    {"scp": "", "roles": ["itflow.read"]}, {"scp": "", "scope": "itflow.read"},
+])
+async def test_entra_rejects_wrong_token(keys, claims):
+    assert await entra_verifier(keys).verify_token(entra_token(keys, **claims)) is None
+
+
+async def test_entra_write_scope(keys):
+    from dataclasses import replace
+    cfg = replace(BASE, tool_permissions=("read", "write"), allowed_tools=("tickets_create",))
+    v = entra_verifier(keys, cfg)
+    assert await v.verify_token(entra_token(keys)) is None
+    result = await v.verify_token(entra_token(keys, scp="itflow.read itflow.write"))
+    assert result.scopes == ENTRA.scopes(cfg)
+
+
+def test_entra_env(monkeypatch):
+    for key, value in {
+        "PROVIDER": "entra", "TENANT_ID": ENTRA_TENANT, "AUDIENCE": ENTRA_RESOURCE_APP,
+        "CLIENT_ID": ENTRA_CLIENT, "OPERATOR_OBJECT_ID": ENTRA_OPERATOR, "RESOURCE": ENTRA.resource,
+        "ISSUER": "", "JWKS_URL": "", "SUBJECT": "",
+    }.items():
+        monkeypatch.setenv("MCP_OAUTH_" + key, value)
+    assert OAuthConfig.from_env() == ENTRA
+
+
+def test_entra_mismatched_tenant():
+    from dataclasses import replace
+    with pytest.raises(ConfigError):
+        replace(ENTRA, issuer="https://login.microsoftonline.com/common/v2.0")
