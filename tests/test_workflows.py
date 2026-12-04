@@ -68,3 +68,10 @@ async def test_readback_failure_does_not_reverse_success():
     client.read.side_effect = ITFlowError("Unavailable")
     result = await billing_readback(client, "quotes", "create", {"client_id": 1}, {"success": "True", "data": [{"insert_id": 7}]})
     assert result["success"] == "True" and not result["verification"]["ok"]
+
+
+
+def test_default_tax_and_empty_update():
+    assert validate("quote_items", "create", {"client_id": 1, "quote_id": 4, "name": "Setup", "price": 150, "tax_id": "default"})["tax_id"] == "default"
+    with pytest.raises(ITFlowError):
+        validate("quotes", "update", {"client_id": 1, "quote_id": 4})

@@ -109,6 +109,11 @@ def validate(module, action, args):
     if module == "quote_items" and action == "create":
         if not args.get("product_id") and (not args.get("name") or "price" not in args):
             _fail("Supply product_id or a name and price.")
+    if action == "update":
+        identifier_fields = {"client_id", "quote_id", "invoice_id", "item_id", "ticket_id",
+                             "ticket_reply_id", "project_id", "task_id", "kb_article_id"}
+        if not any(key not in identifier_fields for key in args):
+            _fail("Supply at least one field to update.")
     if module == "ticket_replies":
         args["ticket_reply_type"] = "Public" if action == "create_public" else "Internal"
     if module == "kb_articles":
@@ -174,7 +179,11 @@ async def billing_readback(client: ITFlowClient, module, action, args, payload):
         row = await _record(client, kind + "s", key, doc_id)
         if str(row.get(kind + "_client_id")) != str(args["client_id"]):
             _fail("Readback client mismatch.")
-        payload["verification"] = {"ok": True, key: doc_id, "record": row}
+        # Do not disclose the entire record via a write-only tool. Return only identifiers and totals.
+        fields = {key, kind + "_client_id", kind + "_status", kind + "_amount",
+                  kind + "_subtotal", kind + "_tax", kind + "_discount_amount", kind + "_currency_code"}
+        payload["verification"] = {"ok": True, key: doc_id,
+                                   "record": {k: v for k, v in row.items() if k in fields}}
     except (ITFlowError, KeyError, ValueError, TypeError, IndexError):
         payload["verification"] = {"ok": False, "message": "Write reported success; totals could not be verified. Do not retry the write."}
     return payload

@@ -66,3 +66,24 @@ def test_metadata():
     assert str(settings.resource_server_url) == OAUTH.resource
     assert settings.validate_token_resource is True
     assert OAUTH.tool_meta(BASE)["securitySchemes"][0]["scopes"] == ["itflow.read"]
+
+
+
+async def test_authenticated_http_tool_listing(keys, monkeypatch):
+    import httpx
+    from itflow_mcp_server.server import build_server
+    jwks = Mock()
+    jwks.get_signing_key_from_jwt.return_value = SimpleNamespace(key=keys.public_key())
+    monkeypatch.setattr(jwt, "PyJWKClient", lambda *args, **kwargs: jwks)
+    mcp, _ = build_server(BASE, oauth=OAUTH)
+    app = mcp.streamable_http_app(stateless_http=True, json_response=True)
+    headers = {"Authorization": "Bearer " + token(keys),
+               "Accept": "application/json, text/event-stream"}
+    async with mcp.session_manager.run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://localhost:8700", headers=headers) as hc:
+            r = await hc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            assert r.status_code == 200, r.text
+            tools = r.json()["result"]["tools"]
+            assert any(t["name"] == "tickets_read" and t["_meta"]["securitySchemes"][0]["scopes"] == ["itflow.read"] for t in tools)
+            assert not any(t["name"] == "tickets_create" for t in tools)

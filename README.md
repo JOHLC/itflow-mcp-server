@@ -6,6 +6,8 @@ This fork prioritizes safe, read-only access with explicitly enabled individual 
 
 ## Supported tools
 
+The expanded workflow endpoints are mapped against [ITFlow master at c85b4345](https://github.com/itflow-org/itflow/tree/c85b4345cca7aa938c55ee25c35e41faa781c7ce/api/v1). Verify availability in your installed version before enabling writes.
+
 | Module | Available tool actions (subject to permissions) |
 | --- | --- |
 | assets | read, create, update |
@@ -13,10 +15,17 @@ This fork prioritizes safe, read-only access with explicitly enabled individual 
 | clients | read, create, update, archive, unarchive |
 | contacts | read, create, update, archive, unarchive |
 | documents | read, create, update |
-| domains, expenses, invoices, invoice_items | read |
+| domains, expenses | read |
+| invoices, quotes | read, draft create/update with optional typed items |
+| invoice_items, quote_items | read, draft create/update |
 | locations | read, create |
-| networks, payments, products, quotes, software, vendors | read |
-| tickets | read, create, resolve |
+| networks, payments, products, software, vendors | read |
+| tickets | read, create, update, resolve, close, reopen (resolved only) |
+| ticket_replies | read, create internal note/time, update internal note/time, separately allowlisted create_public |
+| asset_notes | read, create |
+| projects | read, create, update, complete, reopen |
+| tasks | read, create, update, complete/incomplete |
+| kb_articles | read, create/update agent-only drafts |
 
 Tools use the module_action naming convention (e.g. tickets_read). itflow_status and itflow_list_modules are always present; the status ping is permitted only when clients_read is enabled. Credential and permanent-delete tools are disabled. See [API-COVERAGE.md](API-COVERAGE.md) for gaps in the current ITFlow API.
 
@@ -69,7 +78,11 @@ docker compose up -d --build
 curl http://127.0.0.1:8700/health
 ```
 
-The container runs as a non-root user with a read-only filesystem, dropped capabilities and bounded logs. Compose publishes only to loopback. For remote use, put a secure TLS reverse proxy or supported MCP tunnel in front of it. Configure MCP_ALLOWED_HOSTS to match the actual Host value and MCP_ALLOWED_ORIGINS for permitted browser origins; never expose the unencrypted port directly. Bearer authentication is not OAuth and may not work with every MCP client.
+The container runs as a non-root user with a read-only filesystem, dropped capabilities and bounded logs. Compose publishes only to loopback. For remote use, put a secure TLS reverse proxy or supported MCP tunnel in front of it. Configure MCP_ALLOWED_HOSTS to match the actual Host value and MCP_ALLOWED_ORIGINS for permitted browser origins; never expose the unencrypted port directly. For remote ChatGPT OAuth mode, see [AUTHENTICATION.md](AUTHENTICATION.md). The default bearer mode is intended for trusted local clients.
+
+## Workflow safety
+
+All writes are opt-in by tool name. Public ticket replies email the customer and CCs; enable that distinct tool only if required, with explicit user approval. Closing is final, unlike resolution. Financial updates are restricted to verified drafts and matching client/parent IDs. ITFlow computes totals, and successful writes return a limited readback when possible. Draft invoices can affect tracked inventory. Read-before-write is not atomic; avoid concurrent edits. Sending/accepting/declining quotes, invoice sending, payment recording, publication, and destructive line removal remain disabled. Knowledge base writes are restricted to unpublished agent-only drafts. See SECURITY.md for deployment gates.
 
 ## Tests
 

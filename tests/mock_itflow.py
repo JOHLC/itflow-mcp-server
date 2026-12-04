@@ -40,6 +40,15 @@ async def _read(request: Request) -> JSONResponse:
     module = request.url.path.split("/")[3]
     if module == "credentials" and request.query_params.get("api_key_decrypt_password") != VALID_PWD:
         return JSONResponse({"success": "False", "message": "Decrypt password invalid."})
+    if module in ("quotes", "invoices"):
+        kind = "quote" if module == "quotes" else "invoice"
+        doc_id = request.query_params.get(kind + "_id")
+        if doc_id in ("99", "100"):
+            return JSONResponse({"success": "True", "count": 1, "data": [{
+                kind + "_id": doc_id, kind + "_client_id": "1",
+                kind + "_status": "Draft" if doc_id == "99" else "Sent",
+                kind + "_amount": "300.00", kind + "_url_key": "never-return-this",
+            }]})
     if module == "clients":
         data = _CLIENTS
         name = request.query_params.get("client_name")
@@ -63,6 +72,16 @@ async def _create(request: Request) -> JSONResponse:
     fn = request.url.path.split("/")[4].replace(".php", "")
     if module == "credentials" and body.get("api_key_decrypt_password") != VALID_PWD:
         return JSONResponse({"success": "False", "message": "Decrypt password invalid."})
+    if module in ("quotes", "invoices") and fn == "create":
+        assert body["client_id"] == 1
+        assert body["items"] == [{"name": "Setup", "qty": 2.0, "price": 150.0, "tax_id": "default"}]
+        return JSONResponse({"success": "True", "count": "1", "data": [{"insert_id": 99}], "url": "https://example.com/secret"})
+    if module == "ticket_replies" and fn == "create":
+        assert body["ticket_reply_type"] in ("Internal", "Public")
+        assert body["ticket_reply_time_worked"] == "00:15:00"
+        return JSONResponse({"success": "True", "count": "1", "data": [{"insert_id": 99, "reply_type": body["ticket_reply_type"]}]})
+    if module == "quote_items" and fn == "create":
+        assert body["tax_id"] == "default"
     return JSONResponse(
         {"success": "True", "message": f"{module}/{fn} ok", "count": "1", "data": [{"insert_id": 99}]}
     )
