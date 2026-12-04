@@ -1,5 +1,7 @@
 # Microsoft Entra ID setup
 
+**Optional alternative only.** This mode is not selected for JCITS. Do not execute the provisioning script or create Entra registrations for that deployment. See [ITFLOW-AUTH.md](ITFLOW-AUTH.md) for the native ITFlow sign-in decision.
+
 Use the business's existing single-tenant Entra ID directory. Do not reuse an unrelated employer's directory. No additional identity-provider service or paid app is required for basic app registrations and delegated OAuth. Licensing for optional Conditional Access policies is separate.
 
 ## 1. Gather values
