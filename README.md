@@ -97,3 +97,9 @@ CI runs against Python 3.10 and 3.12. Tests use a mock ITFlow instance, not real
 ## License
 
 [MIT](LICENSE). Original copyright and license are retained.
+
+## Reproducible dependencies
+
+The committed uv.lock fixes direct and transitive versions plus distribution hashes across supported platforms. Install with uv 0.13.2 and run uv sync --locked --no-install-project --no-build --extra dev for development. Run uv run --no-sync python -m pytest -q. Docker uses the same locked dependency graph without development dependencies or source builds. CI audits installed dependencies on both Python versions, scans the built image, and checks the real Docker Compose runtime. Refresh deliberately with uv lock --upgrade, review the diff, and run CI before merging. Dependabot is configured to propose updates. Base image tags are refreshed on build; image scanning is separate from the Python lock.
+
+For an existing Microsoft 365 tenant, [ENTRA-SETUP.md](ENTRA-SETUP.md) documents the dedicated resource and client registrations. The Entra provider is implemented, but provisioning and live OAuth sign-in require the operator's tenant access.
