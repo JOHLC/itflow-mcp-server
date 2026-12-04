@@ -39,7 +39,7 @@ ENV_TOOL_PERMISSIONS = "MCP_TOOL_PERMISSIONS"
 #   read   - list/fetch records only (never changes anything)
 #   write  - creates or modifies records (create/update/archive/unarchive/resolve)
 #   delete - permanently removes records (delete)
-TOOL_PERMISSION_LEVELS: tuple[str, ...] = ("read", "write", "delete")
+TOOL_PERMISSION_LEVELS: tuple[str, ...] = ("read", "write", "delete")  # delete is rejected for migration clarity
 # Secure default: the AI may only read.
 DEFAULT_TOOL_PERMISSIONS: tuple[str, ...] = ("read",)
 
@@ -169,7 +169,7 @@ class Config:
         """Validate the MCP server's own API key (required for HTTP transport)."""
         if not self.mcp_api_keys or any(len(k) < 32 for k in self.mcp_api_keys):
             raise ConfigError(
-                f"Missing required environment variable {ENV_MCP_API_KEY}. "
+                f"{ENV_MCP_API_KEY} must contain at least one token, each at least 32 characters. "
                 "Generate one with: itflow-mcp-server gen-key"
             )
 
@@ -213,7 +213,7 @@ def load_config() -> Config:
     base_url = base_url.rstrip("/")
     if base_url and not base_url.startswith(("http://", "https://")):
         raise ConfigError(
-            f"{ENV_BASE_URL} must start with http:// or https:// (got {base_url!r})."
+            f"{ENV_BASE_URL} must start with http:// or https://."
         )
     return Config(
         itflow_base_url=base_url,

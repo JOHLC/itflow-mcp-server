@@ -25,8 +25,8 @@ services:
       MCP_ALLOWED_ORIGINS: "${MCP_ALLOWED_ORIGINS:-}"
       # Tool permissions: which tools the AI may use, by what they do to an
       # ITFlow object (see .env.example for the full explanation + delete warning):
-      #   read   = list/fetch only   write = create/modify   delete = remove (dangerous)
-      # Default (unset) is read-only. Use e.g. "read,write" to let the AI edit data.
+      # Default read-only. Write permission requires an explicit MCP_ALLOWED_TOOLS list.
+      # Delete and credential tools are disabled.
       MCP_TOOL_PERMISSIONS: "${MCP_TOOL_PERMISSIONS:-read}"
       MCP_ALLOWED_TOOLS: "${MCP_ALLOWED_TOOLS:-}"
       MCP_LOG_LEVEL: "${MCP_LOG_LEVEL:-INFO}"

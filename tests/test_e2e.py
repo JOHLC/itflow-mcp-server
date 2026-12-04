@@ -60,7 +60,7 @@ class MockITFlow:
 
 
 def _env(mock: MockITFlow, **extra) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ITFLOW_", "MCP_"))}
     env.update(
         ITFLOW_BASE_URL=mock.base_url,
         ITFLOW_API_KEY="mock-itflow-key",
@@ -196,7 +196,7 @@ async def _tool_names(mock, **extra) -> set[str]:
 
 
 async def test_stdio_read_only_by_default(mock):
-    # No MCP_TOOL_PERMISSIONS set -> read-only: 18 read + 2 helper tools,
+    # Default: 17 read tools + 2 helpers (credentials excluded),
     # no create/update/archive/resolve/delete tools at all.
     names = await _tool_names(mock)
     assert names == READ_ONLY_TOOLS
@@ -271,6 +271,10 @@ async def test_http_requires_bearer_key(mock):
             # no key -> 401
             r = await hc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
             assert r.status_code == 401
+
+            # An authenticated request with an unexpected Host must be rejected.
+            r = await hc.post("/mcp", headers={"Authorization": "Bearer mcp-test-secret-key-at-least-32-characters", "Host": "evil.example"}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            assert r.status_code in (400, 403, 421)
 
             # wrong key -> 401
             r = await hc.post(

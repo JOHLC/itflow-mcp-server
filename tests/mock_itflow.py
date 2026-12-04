@@ -2,8 +2,8 @@
 
 Implements just enough of the documented response contract
 (https://docs.itflow.org/api) to exercise the MCP server:
-- GET  /api/v1/{module}/read.php?api_key=...
-- POST /api/v1/{module}/{function}.php  (JSON body with api_key)
+- GET  /api/v1/{module}/read.php (X-API-Key header)
+- POST /api/v1/{module}/{function}.php (JSON body, X-API-Key header)
 - standard {"success", "message", "count", "data"} envelope
 """
 

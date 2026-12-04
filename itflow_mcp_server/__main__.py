@@ -49,7 +49,7 @@ def _cmd_gen_key() -> int:
     key = f"itflow-mcp-{secrets.token_urlsafe(32)}"
     print(key)
     print(
-        f"\nSet it in your environment (or .env file):\n  {ENV_MCP_API_KEY}={key}",
+        f"\nStore the generated value securely as {ENV_MCP_API_KEY}.",
         file=sys.stderr,
     )
     return 0
@@ -65,17 +65,8 @@ async def _cmd_check(config: Config) -> int:
         return 1
     print(f"ITFlow base URL: {config.itflow_base_url}")
     print(f"API key:         {'set' if config.itflow_api_key else 'MISSING'}")
-    print(
-        f"Decrypt pwd:     {'set' if config.itflow_api_key_password else 'not set (only needed for credentials tools)'}"
-    )
     perms = ",".join(config.tool_permissions) or "<none>"
     print(f"Tool perms:      {perms} (MCP_TOOL_PERMISSIONS)")
-    if "delete" in config.tool_permissions:
-        print(
-            "WARNING: delete permission is enabled - the AI can PERMANENTLY REMOVE ITFlow records.\n"
-            "         Remove 'delete' from MCP_TOOL_PERMISSIONS if you did not mean to allow this.",
-            file=sys.stderr,
-        )
     print(f"Verify SSL:      {config.verify_ssl}")
     print("Pinging ITFlow (clients/read, limit=1)...")
     async with ITFlowClient(config) as client:
