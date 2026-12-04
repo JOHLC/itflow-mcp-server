@@ -1,8 +1,8 @@
 # Secure remote authentication
 
-**JCITS deployment decision (2026-12-04):** users must sign in using their existing ITFlow agent accounts. Do not provision an Entra application or use the existing single-operator/shared API key mode for multiple users. The native-session OAuth bridge and per-agent API authorization described in [ITFLOW-AUTH.md](ITFLOW-AUTH.md) are required before remote multi-user deployment. This document describes currently implemented alternatives, not the selected JCITS production architecture.
+**JCITS deployment decision (2026-12-04):** users must sign in using their existing ITFlow agent accounts. Do not provision an Entra application or use the existing single-operator/shared API key mode for multiple users. The native-session OAuth bridge and per-agent API authorization are implemented in native mode; follow [ITFLOW-AUTH.md](ITFLOW-AUTH.md) and complete its live deployment acceptance checks before remote multi-user deployment. This document describes currently implemented alternatives, not the selected JCITS production architecture.
 
-The default is local bearer authentication. For ChatGPT remote connections, the server implements an OAuth resource-server mode using MCP SDK authentication and protected-resource discovery. It does **not** implement an authorization server or provision an identity provider.
+The default is local bearer authentication. For ChatGPT remote connections, the server implements an OAuth resource-server mode using MCP SDK authentication and protected-resource discovery. In generic and Entra modes it does not implement an authorization server or provision an identity provider. Native mode uses the MCP SDK authorization server and an ITFlow-hosted login/consent bridge.
 
 ## Provider requirements
 

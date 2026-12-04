@@ -30,3 +30,7 @@ Entra ID mode requires exact tenant, resource application GUID, client applicati
 ## Multi-user authorization boundary
 
 The existing external OAuth verifier checks a configured operator and the server uses one ITFlow API key. Do not broaden the token subject allowlist while keeping that shared key. Native ITFlow multi-user deployment must preserve each active agent's role, client access, and audit identity, and fail closed if there is no verified user-bound credential. It must not collect ITFlow passwords, passkeys, MFA codes, or browser session cookies. Entra is not the chosen deployment provider.
+
+## Native mode implementation
+
+Native OAuth uses the SDK protocol handlers, explicit client registration, exact callback and canonical resource binding, S256 PKCE, native ITFlow session/CSRF checks, encrypted local state, rotating opaque refresh tokens and token-family revocation. The PHP bridge verifies active agent/key ownership using a prepared read-only query inside ITFlow; API operations remain subject to ITFlow RBAC. Password/MFA epoch changes and invalid identity checks invalidate grants. There is no shared credential fallback, SQLite storage or password/MFA forwarding. The code is implemented and tested against fixtures; actual native authentication, real role/client isolation and deployment are still gated by ITFLOW-AUTH.md. A temporary identity-check outage may invalidate a grant. Avoid reassigning API keys, debug logging, and restoring old grant state without invalidation.
