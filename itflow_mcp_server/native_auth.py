@@ -20,7 +20,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -32,6 +32,7 @@ from mcp.server.auth.provider import (
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Route
 
 from .config import Config, ConfigError
@@ -234,7 +235,7 @@ class NativeProvider:
         return AuthSettings(
             issuer_url=self.cfg.issuer, resource_server_url=self.cfg.resource,
             required_scopes=["itflow.read"], validate_token_resource=True,
-            client_registration_options=ClientRegistrationOptions(enabled=False),
+            client_registration_options=ClientRegistrationOptions(enabled=False, valid_scopes=self.allowed_scopes),
             revocation_options=RevocationOptions(enabled=True),
         )
 
@@ -418,8 +419,19 @@ class NativeProvider:
         response.delete_cookie(self._cookie_name(tx), path="/", secure=True, httponly=True, samesite="lax")
         return response
 
+    async def metadata(self, request):
+        from mcp.server.auth.routes import build_metadata
+        settings = self.settings()
+        metadata = build_metadata(settings.issuer_url, None, settings.client_registration_options, settings.revocation_options)
+        body = metadata.model_dump(mode="json", exclude_none=True)
+        method = self.client.token_endpoint_auth_method
+        body["token_endpoint_auth_methods_supported"] = [method]
+        body["revocation_endpoint_auth_methods_supported"] = [method]
+        return JSONResponse(body, headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
+
     def routes(self):
-        return [Route("/native/start", self.start, methods=["GET"]),
+        return [Route("/.well-known/oauth-authorization-server", self.metadata, methods=["GET"]),
+                Route("/native/start", self.start, methods=["GET"]),
                 Route("/native/complete", self.complete, methods=["POST"]),
                 Route("/native/finish", self.finish, methods=["GET"])]
 
@@ -486,7 +498,19 @@ class NativeProvider:
         digest = _hash(refresh_token.token)
         with self.store.transaction() as s:
             gid, g = self._find(s, digest, "refresh")
-        if not g or g["client_id"] != client.client_id or not await self._check_agent(g["subject"], g["epoch"]):
+        if not g:
+            with self.store.transaction() as s:
+                for family, candidate in list(s["grants"].items()):
+                    if candidate["client_id"] == client.client_id and digest in candidate["used"]:
+                        del s["grants"][family]
+                        break
+            raise TokenError("invalid_grant", "Refresh grant no longer valid.")
+        if g["client_id"] != client.client_id:
+            raise TokenError("invalid_grant", "Refresh grant no longer valid.")
+        if not await self._check_agent(g["subject"], g["epoch"]):
+            with self.store.transaction() as s:
+                if s["grants"].get(gid) == g:
+                    del s["grants"][gid]
             raise TokenError("invalid_grant", "Refresh grant no longer valid.")
         selected = scopes or g["scopes"]
         if not set(selected).issubset(set(g["scopes"]) & set(self.allowed_scopes)) or "itflow.read" not in selected:
@@ -511,7 +535,13 @@ class NativeProvider:
         digest = _hash(token)
         with self.store.transaction() as s:
             gid, g = self._find(s, digest, "access")
-        if not g or g["access_exp"] <= _now() or not await self._check_agent(g["subject"], g["epoch"]):
+        if not g or g["access_exp"] <= _now():
+            return None
+        if not await self._check_agent(g["subject"], g["epoch"]):
+            # Fail closed even on temporary ITFlow identity-check outages.
+            with self.store.transaction() as s:
+                if s["grants"].get(gid) == g:
+                    del s["grants"][gid]
             return None
         with self.store.transaction() as s:
             if s["grants"].get(gid) != g:
@@ -547,3 +577,36 @@ class NativeProvider:
             if not g or not key or g["access_exp"] <= _now() or g["subject"] != checked.subject:
                 raise ITFlowError("Native ITFlow grant no longer valid.")
         return replace(self.config, itflow_api_key=key), checked.subject
+
+
+class NativeHTTPGuard(BaseHTTPMiddleware):
+    """Extra request validation where the SDK v2 token handler does not bind resource."""
+    def __init__(self, app, provider):
+        super().__init__(app)
+        self.provider = provider
+
+    async def dispatch(self, request, call_next):
+        # No untrusted Host, including at authorization and callback routes.
+        host = request.headers.get("host", "").lower()
+        expected = urlsplit(self.provider.cfg.issuer).netloc.lower()
+        if request.url.path != "/health" and host not in (expected, expected + ":443" if ":" not in expected else expected):
+            return Response("Invalid host.", 421)
+        if request.url.path in ("/token", "/revoke") and request.method == "POST":
+            if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                return JSONResponse({"error": "invalid_request"}, status_code=400, headers={"Cache-Control": "no-store"})
+            # Bound the body while preserving it for the SDK through BaseHTTPMiddleware.
+            try:
+                size = int(request.headers.get("content-length", "-1"))
+                if not 0 <= size <= 16384:
+                    raise ValueError()
+                body = await request.body()
+                if len(body) > 16384:
+                    raise ValueError()
+                form = parse_qs(body.decode("utf-8"), keep_blank_values=True, max_num_fields=20)
+                if any(len(v) != 1 for v in form.values()):
+                    raise ValueError()
+                if "resource" in form and form["resource"][0] != self.provider.cfg.resource:
+                    return JSONResponse({"error": "invalid_target"}, status_code=400, headers={"Cache-Control": "no-store"})
+            except (ValueError, UnicodeError):
+                return JSONResponse({"error": "invalid_request"}, status_code=400, headers={"Cache-Control": "no-store"})
+        return await call_next(request)

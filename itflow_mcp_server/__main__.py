@@ -80,6 +80,8 @@ async def _cmd_check(config: Config) -> int:
 
 
 def _run_stdio(config: Config) -> int:
+    if os.environ.get("MCP_AUTH_MODE") == "native":
+        raise ConfigError("Native OAuth requires HTTP transport.")
     config.require_itflow()
     mcp, _state = build_server(config)
     mcp.run(transport="stdio")
@@ -95,11 +97,16 @@ def _run_http(config: Config) -> int:
     from starlette.responses import JSONResponse
     from starlette.routing import Mount, Route
 
-    config.require_itflow()
     mode = os.environ.get("MCP_AUTH_MODE", "bearer").strip().lower()
     oauth = None
+    native = None
+    if mode != "native":
+        config.require_itflow()
     valid_keys = set()
-    if mode == "oauth":
+    if mode == "native":
+        from .native_auth import NativeProvider, NativeSettings
+        native = NativeProvider(NativeSettings.from_env(config), config)
+    elif mode == "oauth":
         from .oauth import OAuthConfig
         oauth = OAuthConfig.from_env()
         if config.mcp_api_keys:
@@ -108,9 +115,9 @@ def _run_http(config: Config) -> int:
         config.require_mcp_key()
         valid_keys = {k.encode() for k in config.mcp_api_keys}
     else:
-        raise ConfigError("MCP_AUTH_MODE must be bearer or oauth.")
+        raise ConfigError("MCP_AUTH_MODE must be bearer, oauth or native.")
 
-    mcp, _state = build_server(config, oauth=oauth)
+    mcp, _state = build_server(config, oauth=oauth, native=native)
 
     from mcp.server.transport_security import TransportSecuritySettings
 
@@ -150,10 +157,15 @@ def _run_http(config: Config) -> int:
         async with mcp.session_manager.run():
             yield
 
+    extra_routes = native.routes() if native is not None else []
+    middleware = [Middleware(ApiKeyAuthMiddleware)] if mode == "bearer" else []
+    if native is not None:
+        from .native_auth import NativeHTTPGuard
+        middleware.append(Middleware(NativeHTTPGuard, provider=native))
     app = Starlette(
-        routes=[Route("/health", health), Mount("/", mcp_app)],
+        routes=[Route("/health", health), *extra_routes, Mount("/", mcp_app)],
         lifespan=lifespan,
-        middleware=[Middleware(ApiKeyAuthMiddleware)] if mode == "bearer" else [],
+        middleware=middleware,
     )
 
     print(
@@ -176,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("serve-http", help="Run the MCP server on streamable HTTP with API key auth")
     sub.add_parser("gen-key", help="Generate a new MCP API key")
     sub.add_parser("check", help="Validate configuration and ping ITFlow")
+    key_cmd = sub.add_parser("native-key", help="Manage encrypted per-agent ITFlow keys")
+    key_cmd.add_argument("action", choices=["set", "remove"])
+    key_cmd.add_argument("agent_id")
     args = parser.parse_args(argv)
 
     if args.version:
@@ -193,6 +208,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
 
+    if command == "native-key":
+        import getpass
+        from .native_auth import NativeProvider, NativeSettings, SUBJECT_RE
+        try:
+            if os.environ.get("MCP_AUTH_MODE") != "native" or not SUBJECT_RE.fullmatch(args.agent_id):
+                raise ConfigError("Native mode and an exact positive agent ID are required.")
+            provider = NativeProvider(NativeSettings.from_env(config), config)
+            if args.action == "set":
+                asyncio.run(provider.set_key(args.agent_id, getpass.getpass("ITFlow API key: ")))
+            else:
+                provider.remove_key(args.agent_id)
+            print("Agent credential updated; existing grants revoked.")
+            return 0
+        except ConfigError as exc:
+            print(f"Configuration error: {exc}", file=sys.stderr)
+            return 1
     if command == "check":
         return asyncio.run(_cmd_check(config))
     try:
