@@ -78,7 +78,7 @@ docker compose up -d --build
 curl http://127.0.0.1:8700/health
 ```
 
-The container runs as a non-root user with a read-only filesystem, dropped capabilities and bounded logs. Compose publishes only to loopback. For remote use, put a secure TLS reverse proxy or supported MCP tunnel in front of it. Configure MCP_ALLOWED_HOSTS to match the actual Host value and MCP_ALLOWED_ORIGINS for permitted browser origins; never expose the unencrypted port directly. For remote ChatGPT OAuth mode, see [AUTHENTICATION.md](AUTHENTICATION.md). The default bearer mode is intended for trusted local clients.
+The container runs as a non-root user with a read-only filesystem, dropped capabilities and bounded logs. Compose publishes only to loopback. For remote use, put a secure TLS reverse proxy or supported MCP tunnel in front of it. Configure MCP_ALLOWED_HOSTS to match the actual Host value and MCP_ALLOWED_ORIGINS for permitted browser origins; never expose the unencrypted port directly. For remote OAuth mode, see [AUTHENTICATION.md](AUTHENTICATION.md). The default bearer mode is intended for trusted local clients. Multi-user native ITFlow authentication is not implemented yet; do not expose a shared API key to multiple signed-in users.
 
 ## Workflow safety
 
@@ -102,4 +102,4 @@ CI runs against Python 3.10 and 3.12. Tests use a mock ITFlow instance, not real
 
 The committed uv.lock fixes direct and transitive versions plus distribution hashes across supported platforms. Install with uv 0.13.2 and run uv sync --locked --no-install-project --no-build --extra dev for development. Run uv run --no-sync python -m pytest -q. Docker uses the same locked dependency graph without development dependencies or source builds. CI audits installed dependencies on both Python versions, scans the built image, and checks the real Docker Compose runtime. Refresh deliberately with uv lock --upgrade, review the diff, and run CI before merging. Dependabot is configured to propose updates. The Docker build applies published Debian security updates and removes the unused runtime package installer. Rebuild with docker compose build --pull --no-cache to refresh OS packages; base-image tags and OS package versions are not locked by uv.lock.
 
-For an existing Microsoft 365 tenant, [ENTRA-SETUP.md](ENTRA-SETUP.md) documents the dedicated resource and client registrations. The Entra provider is implemented, but provisioning and live OAuth sign-in require the operator's tenant access.
+The JCITS deployment will use native ITFlow agent sign-in, not Entra ID. See [ITFLOW-AUTH.md](ITFLOW-AUTH.md) for the accepted authentication design and the implementation/deployment blockers. Existing bearer and single-operator external OAuth modes are retained for testing and other deployments, but are not suitable for shared multi-user production access. See [OS-VULNERABILITY-REVIEW.md](OS-VULNERABILITY-REVIEW.md) for the reviewed container findings.

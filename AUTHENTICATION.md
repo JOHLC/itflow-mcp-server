@@ -1,5 +1,7 @@
 # Secure remote authentication
 
+**JCITS deployment decision (2026-12-04):** users must sign in using their existing ITFlow agent accounts. Do not provision an Entra application or use the existing single-operator/shared API key mode for multiple users. The native-session OAuth bridge and per-agent API authorization described in [ITFLOW-AUTH.md](ITFLOW-AUTH.md) are required before remote multi-user deployment. This document describes currently implemented alternatives, not the selected JCITS production architecture.
+
 The default is local bearer authentication. For ChatGPT remote connections, the server implements an OAuth resource-server mode using MCP SDK authentication and protected-resource discovery. It does **not** implement an authorization server or provision an identity provider.
 
 ## Provider requirements
@@ -36,6 +38,6 @@ Publish via TLS reverse proxy or supported secure MCP tunnel. Do not publish por
 
 CI tests token verification with generated signing keys. Real IdP enrollment, public HTTPS ingress, tunnel setup, and end-to-end ChatGPT account linking are deployment-time checks, not established by local tests.
 
-## Microsoft Entra ID (recommended for an existing Microsoft 365 tenant)
+## Microsoft Entra ID (optional alternative; not selected for JCITS)
 
 Use two single-tenant app registrations: the ITFlow MCP resource API and a dedicated ChatGPT public OAuth client. See [ENTRA-SETUP.md](ENTRA-SETUP.md) for the registration procedure. Entra uses the resource application's client GUID as the v2 access-token audience, not the HTTPS resource URI. Entra scopes are advertised as the canonical URL plus scope name, while JWT scp uses short names. The Entra mode validates tenant ID, resource GUID, client app ID, operator object ID, delegated scopes, v2 token version and token signature/lifetime; no app-only tokens or static bearer fallback. It maps verified scopes to their fully qualified MCP names. Generic OAuth mode remains unchanged.

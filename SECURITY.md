@@ -11,7 +11,7 @@ GET requests may be retried; POST requests are never retried. If a write's outco
 - Successful CI on both Python versions; review dependency vulnerabilities and lock transitive dependencies.
 - Build and validate the container, health endpoint and runtime hardening.
 - Verify the exact deployed ITFlow version, endpoint contracts and role restrictions using a restricted test account.
-- Validate intended MCP client's authentication, transport, approval behavior and privacy/retention settings.
+- Validate intended MCP client's authentication, transport, approval behavior and privacy/retention settings. For JCITS, implement and validate native ITFlow sign-in and per-agent API authorization first; see ITFLOW-AUTH.md.
 - Verify writes in a sandbox, including tenant/client scoping, failure outcomes and side effects.
 - Confirm ingress rate limiting and TLS, backup and rollback procedures.
 
@@ -23,6 +23,10 @@ Public ticket replies are a separately allowlisted tool; it emails contacts and 
 
 ## Dependency gate
 
-Use uv.lock and locked installs. CI runs pip-audit against the installed dependencies on supported Python versions, and Trivy against the container (all severity findings reported; fixable HIGH/CRITICAL findings block the build). Unfixed image findings still require risk review before production. These checks report known advisory data at execution time; they are not proof of absence of vulnerabilities. CI uses pinned action commits and a read-only repository token. Never provide real ITFlow keys to CI.
+Use uv.lock and locked installs. CI runs pip-audit against the installed dependencies on supported Python versions, and Trivy against the container (all severity findings reported; fixable HIGH/CRITICAL findings block the build). Unfixed image findings still require risk review before production. See OS-VULNERABILITY-REVIEW.md for the 2026-12-04 assessment; repeat it for the final production image and any new authentication storage/runtime. These checks report known advisory data at execution time; they are not proof of absence of vulnerabilities. CI uses pinned action commits and a read-only repository token. Never provide real ITFlow keys to CI.
 
 Entra ID mode requires exact tenant, resource application GUID, client application GUID, delegated scopes, operator object ID and v2 token validation. See ENTRA-SETUP.md. Actual tenant registrations and user consent are outside repository tests.
+
+## Multi-user authorization boundary
+
+The existing external OAuth verifier checks a configured operator and the server uses one ITFlow API key. Do not broaden the token subject allowlist while keeping that shared key. Native ITFlow multi-user deployment must preserve each active agent's role, client access, and audit identity, and fail closed if there is no verified user-bound credential. It must not collect ITFlow passwords, passkeys, MFA codes, or browser session cookies. Entra is not the chosen deployment provider.
