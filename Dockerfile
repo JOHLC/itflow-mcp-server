@@ -1,46 +1,33 @@
 # syntax=docker/dockerfile:1
-
-# ---------------------------------------------------------------------------
-# ITFlow MCP Server - production image
-#
-# Build:   docker build -t itflow-mcp-server .
-# Run:     docker run --rm -p 127.0.0.1:8700:8700 --env-file .env itflow-mcp-server
-# Compose: docker compose up -d --build
-# ---------------------------------------------------------------------------
-
-FROM python:3.12-slim AS builder
-
+# The same Python base is used for both stages. Dependencies are installed
+# exclusively from uv.lock; no dependency resolution or source builds.
+ARG PYTHON_IMAGE=python:3.12-slim
+FROM ghcr.io/astral-sh/uv:0.13.2 AS uv
+FROM ${PYTHON_IMAGE} AS builder
+COPY --from=uv /uv /uvx /usr/local/bin/
 WORKDIR /app
-ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --no-install-project --no-build
 
-# Install dependencies first (layer cache), then the code.
-COPY pyproject.toml README.md ./
-COPY itflow_mcp_server ./itflow_mcp_server
-
-RUN python -m venv /opt/venv && \
-    /opt/venv/bin/pip install --no-cache-dir .
-
-FROM python:3.12-slim
-
-# Non-root user (the server only needs outbound network access).
+FROM ${PYTHON_IMAGE}
 RUN groupadd --gid 10001 itflow && \
     useradd --uid 10001 --gid itflow --create-home --shell /usr/sbin/nologin itflow
-
-COPY --from=builder --chown=itflow:itflow /opt/venv /opt/venv
-
+COPY --from=builder /opt/venv /opt/venv
+WORKDIR /app
+COPY itflow_mcp_server ./itflow_mcp_server
+# Run the checked-out application directly, avoiding an unlocked build backend.
+RUN printf '#!/bin/sh\nexec /opt/venv/bin/python -m itflow_mcp_server "$@"\n' > /usr/local/bin/itflow-mcp-server && \
+    chmod 0755 /usr/local/bin/itflow-mcp-server
 ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     MCP_HTTP_HOST=0.0.0.0
-
-# MCP endpoint (streamable HTTP) and unauthenticated /health probe.
 EXPOSE 8700
-
-USER itflow
-
+USER 10001:10001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/health', timeout=4)" || exit 1
-
-# Default: serve streamable HTTP (requires MCP_API_KEY in the environment).
-# For stdio (local MCP clients), run: docker run --rm -i --env-file .env itflow-mcp-server
 CMD ["itflow-mcp-server", "serve-http"]
