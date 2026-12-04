@@ -185,6 +185,12 @@ READ_ONLY_TOOLS = {
     "tickets_read",
     "vendors_read",
     "certificates_read",
+    "quote_items_read",
+    "ticket_replies_read",
+    "asset_notes_read",
+    "projects_read",
+    "tasks_read",
+    "kb_articles_read",
 }
 
 
@@ -196,7 +202,7 @@ async def _tool_names(mock, **extra) -> set[str]:
 
 
 async def test_stdio_read_only_by_default(mock):
-    # Default: 17 read tools + 2 helpers (credentials excluded),
+    # Default: all enabled read tools plus helpers (credentials excluded).
     # no create/update/archive/resolve/delete tools at all.
     names = await _tool_names(mock)
     assert names == READ_ONLY_TOOLS

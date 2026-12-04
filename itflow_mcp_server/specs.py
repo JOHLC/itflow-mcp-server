@@ -20,7 +20,7 @@ Conventions
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field as dc_field
+from dataclasses import dataclass, field as dc_field, replace
 from typing import Any
 
 
@@ -39,6 +39,7 @@ class FunctionSpec:
     description: str
     fields: tuple[Field, ...] = ()
     notes: str = ""
+    endpoint: str = ""  # optional endpoint alias for a distinct MCP permission
 
 
 @dataclass(frozen=True)
@@ -612,6 +613,174 @@ MODULES: tuple[ModuleSpec, ...] = (
         ),
     ),
 )
+
+
+# Workflow additions mapped to ITFlow master c85b4345 (2026-12-04).
+# Never infer endpoints from tool names: aliases explicitly declare the API action.
+def _id(name, required=True):
+    return f(name, "int", "Exact ITFlow record ID.", required=required)
+
+
+def _text(name, description="", required=False):
+    return f(name, "str", description or name.replace("_", " "), required=required)
+
+
+def _number(name, description="", required=False):
+    return f(name, "float", description or name.replace("_", " "), required=required)
+
+
+def _int(name, description="", required=False):
+    return f(name, "int", description or name.replace("_", " "), required=required)
+
+
+def _write(name, description, fields, notes="", endpoint=""):
+    return FunctionSpec(name, description, tuple(fields), notes, endpoint)
+
+
+_PAGING = (_int("limit", "Page size, 1-100."), _int("offset", "Nonnegative page offset."))
+_CLIENT = _id("client_id")
+_CLIENT_FILTER = _id("client_id", False)
+_TICKET_EDIT = (
+    _text("ticket_subject"), _text("ticket_details"),
+    _text("ticket_priority", "Low, Medium, High, or Urgent."),
+    _id("ticket_contact_id", False), _id("ticket_asset_id", False),
+    _id("ticket_vendor_id", False), _text("ticket_vendor_ticket_number"),
+    _id("ticket_assigned_to", False), _int("ticket_billable", "0 or 1."),
+    _id("ticket_project_id", False),
+)
+_REPLY_FIELDS = (
+    _CLIENT, _id("ticket_id"), _text("ticket_reply", "Reply body, HTML permitted.", True),
+    _text("ticket_reply_time_worked", "Actual time worked, HH:MM:SS; omit for no time."),
+)
+_BILL_FIELDS = (
+    _text("date", "YYYY-MM-DD."), _text("scope"), _id("category_id", False),
+    _number("discount", "Nonnegative amount, not percentage."), _text("note"),
+)
+_LINE_FIELDS = (
+    _text("name"), _text("description"), _number("qty", "Positive quantity."),
+    _number("price", "Unit price."),
+    f("tax_id", "tax", "Tax ID (0 for none) or 'default' for the client's rate."),
+)
+_PROJECT_FIELDS = (
+    _text("project_name"), _text("project_description"), _text("project_start", "YYYY-MM-DD."),
+    _text("project_due", "YYYY-MM-DD."), _number("project_budget_hours"),
+    _id("project_manager", False), _id("project_contact_id", False),
+)
+_KB_FIELDS = (
+    _text("kb_article_title"), _text("kb_article_summary"),
+    _text("kb_article_markdown", "Markdown body."), _text("kb_article_content", "HTML body."),
+    _id("kb_article_category_id", False),
+    _int("kb_article_review_months", "0, 3, 6, 12 or 24."),
+)
+
+
+def _required(fields, *names):
+    return tuple(replace(x, required=True) if x.name in names else x for x in fields)
+
+
+def _billing_module(kind):
+    module = kind + "s"
+    fields = _BILL_FIELDS + (_text("expire" if kind == "quote" else "due", "YYYY-MM-DD."),)
+    # Invoice creation has no due field; ITFlow computes it from client terms.
+    create_fields = fields if kind == "quote" else _BILL_FIELDS
+    return (
+        _write("create", f"Create a draft {kind} with optional lines. Does not send it.",
+               (_CLIENT, *create_fields, f("items", "lines", "Up to 100 validated billing lines.")),
+               "ITFlow calculates tax and totals. Invoice lines may adjust tracked inventory."),
+        _write("update", f"Edit a draft {kind}; ITFlow recalculates its total.",
+               (_CLIENT, _id(kind + "_id"), *fields)),
+    )
+
+
+def _billing_items(kind):
+    module = kind + "_items"
+    extras = (_text("frequency", "once, month, quarter or year."),) if kind == "quote" else ()
+    create_fields = _LINE_FIELDS + extras + (_id("product_id", False),)
+    if kind == "invoice":
+        # The current invoice_items/create endpoint requires name and positive qty.
+        create_fields = _required(create_fields, "name", "qty", "price")
+        create_fields += (_int("item_order", "Display order."),)
+    return ModuleSpec(module, f"Draft {kind} line items. ITFlow calculates totals.",
+        (
+            _read((_id(kind + "_id", False), _id("item_id", False), *_PAGING),
+                  notes=f"Supply exactly one of {kind}_id or item_id."),
+            _write("create", f"Add a line to a draft {kind}.",
+                   (_CLIENT, _id(kind + "_id"), *create_fields)),
+            _write("update", f"Edit a line on a draft {kind}; supply its parent ID for verification.",
+                   (_CLIENT, _id(kind + "_id"), _id("item_id"), *_LINE_FIELDS, *extras)),
+        ))
+
+
+def _expand(modules):
+    result = {m.name: m for m in modules}
+    ticket = result["tickets"]
+    ticket_create = next(fn for fn in ticket.functions if fn.name == "create")
+    ticket_create = replace(ticket_create, fields=(_CLIENT, *_required(_TICKET_EDIT, "ticket_subject")))
+    ticket_resolve = _write("resolve", "Resolve a ticket without closing it.", (_CLIENT, _id("ticket_id")))
+    result["tickets"] = replace(ticket, purpose="Help desk and ticket lifecycle.",
+        functions=(ticket.functions[0], ticket_create, ticket_resolve,
+            _write("update", "Edit an open or resolved ticket.", (_CLIENT, _id("ticket_id"), *_TICKET_EDIT)),
+            _write("close", "Permanently close a ticket. Closed tickets cannot be reopened.",
+                   (_CLIENT, _id("ticket_id")), "Use resolve if reopening may be necessary."),
+            _write("reopen", "Reopen a resolved ticket. Closed tickets cannot be reopened.",
+                   (_CLIENT, _id("ticket_id")))))
+    for kind in ("quote", "invoice"):
+        old = result[kind + "s"]
+        result[kind + "s"] = replace(old, purpose=f"Read and manage draft {kind}s.",
+            functions=(old.functions[0], *_billing_module(kind)))
+        result[kind + "_items"] = _billing_items(kind)
+    result["ticket_replies"] = ModuleSpec("ticket_replies", "Ticket replies, internal notes and actual time worked.", (
+        _read((_id("ticket_reply_id", False), _id("ticket_id", False), _CLIENT_FILTER,
+               _text("type", "Internal, Public or Client."), _int("include_archived", "0 or 1."), *_PAGING)),
+        _write("create", "Add an internal note and optional actual time worked.", _REPLY_FIELDS,
+               "Does not email the customer; internal mentions and configured hooks may notify agents."),
+        _write("create_public", "Send a PUBLIC reply to the customer and ticket CCs.", _REPLY_FIELDS,
+               "Customer-facing email. Obtain explicit approval before calling.", endpoint="create"),
+        _write("update", "Edit an existing INTERNAL reply or correct its logged time.",
+               (_CLIENT, _id("ticket_id"), _id("ticket_reply_id"), _text("ticket_reply"),
+                _text("ticket_reply_time_worked", "Actual time worked, HH:MM:SS.")),
+               "Existing public and client replies cannot be changed by this tool."),
+    ))
+    result["asset_notes"] = ModuleSpec("asset_notes", "Asset history and documentation.", (
+        _read((_id("asset_id", False), _id("asset_note_id", False), *_PAGING),
+              notes="Supply exactly one of asset_id or asset_note_id."),
+        _write("create", "Record a categorized asset note.",
+               (_CLIENT, _id("asset_id"), _text("asset_note_type", "Existing asset note category name.", True),
+                _text("asset_note", "Note content.", True))),
+    ))
+    result["projects"] = ModuleSpec("projects", "Projects and project tickets.", (
+        _read((_id("project_id", False), _CLIENT_FILTER, *_PAGING)),
+        _write("create", "Create a project. client_id=0 for internal work.",
+               (_CLIENT, *_required(_PROJECT_FIELDS, "project_name"))),
+        _write("update", "Edit project scope, dates, budget or assignment. May notify a newly assigned manager.",
+               (_CLIENT, _id("project_id"), *_PROJECT_FIELDS)),
+        _write("complete", "Complete a project.", (_CLIENT, _id("project_id"))),
+        _write("reopen", "Reopen a completed project.", (_CLIENT, _id("project_id"))),
+    ))
+    result["tasks"] = ModuleSpec("tasks", "Ticket tasks, estimates and completion.", (
+        _read((_id("ticket_id", False), _id("task_id", False), _CLIENT_FILTER),
+              notes="Supply exactly one of ticket_id or task_id."),
+        _write("create", "Create a task on a ticket.", (_CLIENT, _id("ticket_id"),
+            _text("task_name", "Task name, up to 255 characters.", True),
+            _int("task_completion_estimate", "Estimated minutes."))),
+        _write("update", "Edit a task.", (_CLIENT, _id("task_id"), _text("task_name"),
+            _int("task_order"), _int("task_completion_estimate", "Estimated minutes."))),
+        _write("complete", "Mark a task complete or incomplete; approvals cannot be bypassed.",
+               (_CLIENT, _id("task_id"), _int("completed", "1 complete, 0 incomplete.", True))),
+    ))
+    result["kb_articles"] = ModuleSpec("kb_articles", "Knowledge base articles and internal drafts.", (
+        _read((_id("kb_article_id", False), _text("q"), _id("category_id", False),
+               _text("visibility", "agents, clients or public."), _int("published", "0 draft, 1 published."),
+               _CLIENT_FILTER, _int("archived", "0 or 1."), *_PAGING)),
+        _write("create", "Create an unpublished, agent-only knowledge base article.",
+               _required(_KB_FIELDS, "kb_article_title")),
+        _write("update", "Edit an unpublished, agent-only knowledge base article.",
+               (_id("kb_article_id"), *_KB_FIELDS)),
+    ))
+    return tuple(result.values())
+
+
+MODULES = _expand(MODULES)
 
 
 def module_names() -> tuple[str, ...]:
