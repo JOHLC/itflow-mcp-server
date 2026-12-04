@@ -121,9 +121,14 @@ def _run_http(config: Config) -> int:
 
     from mcp.server.transport_security import TransportSecuritySettings
 
+    native_hosts = []
+    if native is not None:
+        from urllib.parse import urlsplit
+        canonical = urlsplit(native.cfg.issuer)
+        native_hosts = [canonical.netloc, canonical.netloc + ":443"] if canonical.port is None else [canonical.netloc]
     transport_security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *config.allowed_hosts],
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *native_hosts, *config.allowed_hosts],
         allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*", *config.allowed_origins],
     )
 

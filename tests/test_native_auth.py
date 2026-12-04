@@ -71,7 +71,10 @@ def consent(provider, tx, agent, decision="allow", **overrides):
 
 def app_for(provider):
     mcp, state = build_server(provider.config, native=provider)
-    app = mcp.streamable_http_app(stateless_http=True, json_response=True)
+    from mcp.server.transport_security import TransportSecuritySettings
+    app = mcp.streamable_http_app(stateless_http=True, json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
+            allowed_hosts=['mcp.example.com', 'mcp.example.com:443'], allowed_origins=[]))
     outer = Starlette(routes=[*provider.routes(), Mount("/", app)],
                       middleware=[Middleware(NativeHTTPGuard, provider=provider)])
     return mcp, outer
