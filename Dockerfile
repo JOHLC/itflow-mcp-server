@@ -4,7 +4,7 @@
 # ITFlow MCP Server - production image
 #
 # Build:   docker build -t itflow-mcp-server .
-# Run:     docker run --rm -p 8700:8700 --env-file .env itflow-mcp-server
+# Run:     docker run --rm -p 127.0.0.1:8700:8700 --env-file .env itflow-mcp-server
 # Compose: docker compose up -d --build
 # ---------------------------------------------------------------------------
 

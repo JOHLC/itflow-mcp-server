@@ -38,6 +38,7 @@ async def test_read_sends_api_key_and_params():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
+        seen["key"] = request.headers["X-API-Key"]
         return httpx.Response(
             200,
             json={"success": "True", "count": 1, "data": [{"client_id": "1", "client_name": "ACME"}]},
@@ -50,7 +51,8 @@ async def test_read_sends_api_key_and_params():
         await client.aclose()
     assert payload["success"] == "True"
     assert payload["count"] == 1
-    assert "api_key=test-key" in seen["url"]
+    assert "api_key" not in seen["url"]
+    assert seen["key"] == "test-key"
     assert "limit=5" in seen["url"]
     assert "client_name=ACME" in seen["url"]
     assert seen["url"].startswith("https://itflow.example.com/api/v1/clients/read.php")
@@ -79,6 +81,7 @@ async def test_post_sends_json_body_with_api_key():
         import json
 
         seen["body"] = json.loads(request.content)
+        seen["key"] = request.headers["X-API-Key"]
         seen["content_type"] = request.headers.get("content-type", "")
         return httpx.Response(
             200, json={"success": "True", "count": "1", "data": [{"insert_id": 42}]}
@@ -92,33 +95,55 @@ async def test_post_sends_json_body_with_api_key():
     finally:
         await client.aclose()
     assert payload["data"][0]["insert_id"] == 42
-    assert seen["body"]["api_key"] == "test-key"
+    assert "api_key" not in seen["body"]
+    assert seen["key"] == "test-key"
     assert seen["body"]["client_id"] == 7
     assert seen["body"]["ticket_subject"] == "Printer offline"
     assert seen["content_type"].startswith("application/json")
     assert "api_key_decrypt_password" not in seen["body"]
 
 
-async def test_credentials_post_includes_decrypt_password():
-    seen = {}
+async def test_credentials_and_delete_disabled():
+    async with client_with(lambda request: pytest.fail("Unexpected API request")) as client:
+        with pytest.raises(ITFlowError, match="disabled"):
+            await client.read("credentials")
+        with pytest.raises(ITFlowError, match="disabled"):
+            await client.post("assets", "delete", {"asset_id": 1})
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        import json
 
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"success": "True", "count": "1", "data": []})
+async def test_post_is_never_retried():
+    calls = []
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503, text="error containing secret")
+    async with client_with(handler) as client:
+        with pytest.raises(ITFlowError, match="outcome unknown") as exc:
+            await client.post("tickets", "create", {"ticket_subject": "test"})
+        assert "secret" not in str(exc.value)
+    assert len(calls) == 1
 
-    client = client_with(handler)
-    try:
-        await client.post(
-            "credentials",
-            "create",
-            {"credential_name": "Router", "credential_password": "s3cret"},
-            include_api_key_password=True,
-        )
-    finally:
-        await client.aclose()
-    assert seen["body"]["api_key_decrypt_password"] == "test-pwd"
+
+async def test_transport_error_does_not_leak():
+    def handler(request):
+        raise httpx.ReadTimeout("sensitive diagnostic")
+    async with client_with(handler) as client:
+        with pytest.raises(ITFlowError, match="outcome unknown") as exc:
+            await client.post("tickets", "create", {})
+        assert "sensitive" not in str(exc.value)
+
+
+@pytest.mark.parametrize("payload", [[], {}, {"success": "unknown"}])
+async def test_unconfirmed_response_is_error(payload):
+    async with client_with(lambda r: httpx.Response(200, json=payload)) as client:
+        with pytest.raises(ITFlowError):
+            await client.read("clients")
+
+
+async def test_auth_fields_and_pagination_rejected():
+    async with client_with(lambda r: pytest.fail("Unexpected API request")) as client:
+        for params in ({"api_key": "override"}, {"limit": 101}, {"offset": -1}):
+            with pytest.raises(ITFlowError):
+                await client.read("clients", params)
 
 
 async def test_success_false_raises_with_message():

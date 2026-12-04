@@ -32,6 +32,8 @@ from .server import build_server
 
 def _setup_logging() -> None:
     level = os.environ.get("MCP_LOG_LEVEL", "INFO").upper()
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     logging.basicConfig(
         level=getattr(logging, level, logging.INFO),
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
@@ -47,7 +49,7 @@ def _cmd_gen_key() -> int:
     key = f"itflow-mcp-{secrets.token_urlsafe(32)}"
     print(key)
     print(
-        f"\nSet it in your environment (or .env file):\n  {ENV_MCP_API_KEY}={key}",
+        f"\nStore the generated value securely as {ENV_MCP_API_KEY}.",
         file=sys.stderr,
     )
     return 0
@@ -63,17 +65,8 @@ async def _cmd_check(config: Config) -> int:
         return 1
     print(f"ITFlow base URL: {config.itflow_base_url}")
     print(f"API key:         {'set' if config.itflow_api_key else 'MISSING'}")
-    print(
-        f"Decrypt pwd:     {'set' if config.itflow_api_key_password else 'not set (only needed for credentials tools)'}"
-    )
     perms = ",".join(config.tool_permissions) or "<none>"
     print(f"Tool perms:      {perms} (MCP_TOOL_PERMISSIONS)")
-    if "delete" in config.tool_permissions:
-        print(
-            "WARNING: delete permission is enabled - the AI can PERMANENTLY REMOVE ITFlow records.\n"
-            "         Remove 'delete' from MCP_TOOL_PERMISSIONS if you did not mean to allow this.",
-            file=sys.stderr,
-        )
     print(f"Verify SSL:      {config.verify_ssl}")
     print("Pinging ITFlow (clients/read, limit=1)...")
     async with ITFlowClient(config) as client:
@@ -87,6 +80,7 @@ async def _cmd_check(config: Config) -> int:
 
 
 def _run_stdio(config: Config) -> int:
+    config.require_itflow()
     mcp, _state = build_server(config)
     mcp.run(transport="stdio")
     return 0
@@ -101,19 +95,19 @@ def _run_http(config: Config) -> int:
     from starlette.responses import JSONResponse
     from starlette.routing import Mount, Route
 
+    config.require_itflow()
     config.require_mcp_key()
     valid_keys = {k.encode() for k in config.mcp_api_keys}
 
     mcp, _state = build_server(config)
 
-    transport_security = None
-    if config.allowed_hosts or config.allowed_origins:
-        from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.server.transport_security import TransportSecuritySettings
 
-        transport_security = TransportSecuritySettings(
-            allowed_hosts=list(config.allowed_hosts),
-            allowed_origins=list(config.allowed_origins),
-        )
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *config.allowed_hosts],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*", *config.allowed_origins],
+    )
 
     mcp_app = mcp.streamable_http_app(
         stateless_http=True,
@@ -122,7 +116,7 @@ def _run_http(config: Config) -> int:
 
     class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
-            if not request.url.path.startswith("/mcp"):
+            if request.url.path == "/health":
                 return await call_next(request)
             header = request.headers.get("authorization", "")
             scheme, _, token = header.partition(" ")
@@ -156,7 +150,7 @@ def _run_http(config: Config) -> int:
         f"({len(valid_keys)} API key(s) configured)",
         file=sys.stderr,
     )
-    uvicorn.run(app, host=config.http_host, port=config.http_port, log_level="info")
+    uvicorn.run(app, host=config.http_host, port=config.http_port, log_level="info", access_log=False)
     return 0
 
 
@@ -190,10 +184,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "check":
         return asyncio.run(_cmd_check(config))
-    if command == "serve-http":
-        return _run_http(config)
-    # default: serve on stdio
-    return _run_stdio(config)
+    try:
+        if command == "serve-http":
+            return _run_http(config)
+        return _run_stdio(config)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

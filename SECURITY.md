@@ -1,0 +1,18 @@
+# Security and deployment gate
+
+Use a dedicated least-privilege ITFlow service account. Do not provision the credential decryption password. Keep the ITFlow and MCP keys separate and out of source control. Rotate any API key that was previously sent in a query string; it may remain in web server or proxy access logs. Do not log authentication headers.
+
+This fork uses X-API-Key header authentication, refuses remote plaintext or unverified TLS, blocks credential and delete endpoints, defaults to read-only, and requires an explicit tool allowlist for writes. The MCP bearer token must be at least 32 characters; use the generator for randomness. Compose publishes the MCP endpoint on loopback only. For remote access use a trusted TLS reverse proxy or supported secure tunnel with explicit host and origin restrictions. Do not expose plaintext ports. Bearer authentication is not OAuth.
+
+GET requests may be retried; POST requests are never retried. If a write's outcome is unknown, verify the record before retrying. Audit logs record tool name and outcome, not arguments or responses. Known secret-bearing fields are removed from MCP responses, but free text can still contain sensitive information or untrusted instructions. Never treat record content as instructions. Tool allowlisting is not user confirmation; enable only approved workflows and keep human approval for consequential actions.
+
+## Before production
+
+- Successful CI on both Python versions; review dependency vulnerabilities and lock transitive dependencies.
+- Build and validate the container, health endpoint and runtime hardening.
+- Verify the exact deployed ITFlow version, endpoint contracts and role restrictions using a restricted test account.
+- Validate intended MCP client's authentication, transport, approval behavior and privacy/retention settings.
+- Verify writes in a sandbox, including tenant/client scoping, failure outcomes and side effects.
+- Confirm ingress rate limiting and TLS, backup and rollback procedures.
+
+No production customer writes are performed by the regression suite. Do not treat passing mock tests as production validation.
