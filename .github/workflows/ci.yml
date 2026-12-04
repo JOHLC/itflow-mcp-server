@@ -28,6 +28,14 @@ jobs:
         run: |
           site="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
           uvx --from pip-audit==2.10.1 pip-audit --path "$site" --strict
+  php:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Lint native ITFlow bridge
+        run: php -l itflow-bridge/mcp_oauth.php
   powershell:
     runs-on: ubuntu-latest
     steps:
